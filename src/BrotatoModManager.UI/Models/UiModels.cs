@@ -58,17 +58,28 @@ public sealed class InstalledModRow : ObservableObject
     public string TimeUpdatedText => TimeUpdated > 0
         ? DateTimeOffset.FromUnixTimeSeconds(TimeUpdated).ToLocalTime().ToString("yyyy/M/d")
         : "-";
-    public bool IsWorkshopId
-    {
-        get
-        {
-            if (Info.SourceOverride is not null && !Info.SourceOverride.Equals("Workshop", StringComparison.OrdinalIgnoreCase))
-                return false;
-            if (!Info.ModId.All(char.IsDigit) || Info.ModId.Length < 5) return false;
-            if (long.TryParse(Info.ModId, out var num) && num is >= 1_900_000_000 and <= 1_999_999_999)
-                return WorkshopMetaCacheService.LoadAll().ContainsKey(Info.ModId);
-            return true;
-        }
+    public bool IsWorkshopId
+
+    {
+
+        get
+
+        {
+
+            if (Info.SourceOverride is not null && !Info.SourceOverride.Equals("Workshop", StringComparison.OrdinalIgnoreCase))
+
+                return false;
+
+            if (!Info.ModId.All(char.IsDigit) || Info.ModId.Length < 5) return false;
+
+            if (long.TryParse(Info.ModId, out var num) && num is >= 1_900_000_000 and <= 1_999_999_999)
+
+                return WorkshopMetaCacheService.LoadAll().ContainsKey(Info.ModId);
+
+            return true;
+
+        }
+
     }
     public string SourceLabel => Info.SourceOverride ?? (IsWorkshopId ? "Workshop" : "Local");
 
@@ -113,8 +124,8 @@ public sealed class InstalledModRow : ObservableObject
         get
         {
             if (!string.IsNullOrWhiteSpace(_workshopDescription)) return _workshopDescription;
-            if (!string.IsNullOrWhiteSpace(Info.LocalExtras?.ManifestDescription)) return Info.LocalExtras!.ManifestDescription;
-            if (!string.IsNullOrWhiteSpace(Info.LocalExtras?.ReadmeText)) return Info.LocalExtras!.ReadmeText;
+            if (!string.IsNullOrWhiteSpace(Info.LocalExtras?.ManifestDescription)) return TextTranslatorService.CleanSteamBbCode(Info.LocalExtras!.ManifestDescription);
+            if (!string.IsNullOrWhiteSpace(Info.LocalExtras?.ReadmeText)) return TextTranslatorService.CleanSteamBbCode(Info.LocalExtras!.ReadmeText);
             return "";
         }
     }
@@ -182,55 +193,96 @@ public sealed class InstalledModRow : ObservableObject
         {
             var raw = ShowTranslated && !string.IsNullOrWhiteSpace(_translatedDescription)
                 ? _translatedDescription
-                : (!string.IsNullOrWhiteSpace(Info.LocalExtras?.ManifestDescription) ? Info.LocalExtras!.ManifestDescription : _workshopDescription);
+                : OriginalDescription;
             if (string.IsNullOrWhiteSpace(raw)) return Loc.Instance.T("暂无简介", "No description");
-            var oneLine = Regex.Replace(TextTranslatorService.CleanSteamBbCode(raw), @"[\r\n\t]+", " ");
+            var oneLine = Regex.Replace(raw, @"[\r\n\t]+", " ");
             oneLine = Regex.Replace(oneLine, @"\s{2,}", " ").Trim();
             return oneLine.Length > 150 ? oneLine[..150] + "..." : oneLine;
         }
     }
 
-        public void RefreshLocalizedText()
-    {
-        if (_lastMeta is not null)
-        {
-            var lang = UiSettings.Load().SteamLanguageParam;
-            _localizedTitle = _lastMeta.GetTitle(lang);
-            _workshopDescription = TextTranslatorService.CleanSteamBbCode(_lastMeta.GetDescription(lang));
-        }
-
-        OnPropertyChanged(nameof(Title));
-        OnPropertyChanged(nameof(Author));
-        OnPropertyChanged(nameof(SyncIssueTooltip));
-        OnPropertyChanged(nameof(GameCompatSummary));
-        OnPropertyChanged(nameof(DependenciesSummary));
-        OnPropertyChanged(nameof(OriginalDescription));
-        OnPropertyChanged(nameof(DisplayDescription));
-        OnPropertyChanged(nameof(HasRealDescription));
-        OnPropertyChanged(nameof(ShortSummary));
-        OnPropertyChanged(nameof(TranslateButtonText));
-        OnPropertyChanged(nameof(SubscriptionsText));
-        OnPropertyChanged(nameof(MissingDepsWarning));
-    }
-
-    public void ApplyWorkshopMeta(RichWorkshopMetadata meta)
-    {
-        _lastMeta = meta;
-        var lang = UiSettings.Load().SteamLanguageParam;
-        _localizedTitle = meta.GetTitle(lang);
-        _workshopDescription = TextTranslatorService.CleanSteamBbCode(meta.GetDescription(lang));
-        Subscriptions = meta.Subscriptions;
-        Tags = meta.Tags ?? new List<string>();
-        RemoteTimeCreated = meta.TimeCreated;
-        RemoteTimeUpdated = meta.TimeUpdated;
-        if (meta.TimeUpdated > 0 && Info.TimeUpdated > 0 && meta.TimeUpdated > Info.TimeUpdated)
-            HasUpdate = true;
-
-        OnPropertyChanged(nameof(Title));
-        OnPropertyChanged(nameof(OriginalDescription));
-        OnPropertyChanged(nameof(DisplayDescription));
-        OnPropertyChanged(nameof(HasRealDescription));
-        OnPropertyChanged(nameof(ShortSummary));
+        public void RefreshLocalizedText()
+
+    {
+
+        if (_lastMeta is not null)
+
+        {
+
+            var lang = UiSettings.Load().SteamLanguageParam;
+
+            _localizedTitle = _lastMeta.GetTitle(lang);
+
+            _workshopDescription = TextTranslatorService.CleanSteamBbCode(_lastMeta.GetDescription(lang));
+
+        }
+
+
+
+        OnPropertyChanged(nameof(Title));
+
+        OnPropertyChanged(nameof(Author));
+
+        OnPropertyChanged(nameof(SyncIssueTooltip));
+
+        OnPropertyChanged(nameof(GameCompatSummary));
+
+        OnPropertyChanged(nameof(DependenciesSummary));
+
+        OnPropertyChanged(nameof(OriginalDescription));
+
+        OnPropertyChanged(nameof(DisplayDescription));
+
+        OnPropertyChanged(nameof(HasRealDescription));
+
+        OnPropertyChanged(nameof(ShortSummary));
+
+        OnPropertyChanged(nameof(TranslateButtonText));
+
+        OnPropertyChanged(nameof(SubscriptionsText));
+
+        OnPropertyChanged(nameof(MissingDepsWarning));
+
+    }
+
+
+
+    public void ApplyWorkshopMeta(RichWorkshopMetadata meta)
+
+    {
+
+        _lastMeta = meta;
+
+        var lang = UiSettings.Load().SteamLanguageParam;
+
+        _localizedTitle = meta.GetTitle(lang);
+
+        _workshopDescription = TextTranslatorService.CleanSteamBbCode(meta.GetDescription(lang));
+
+        Subscriptions = meta.Subscriptions;
+
+        Tags = meta.Tags ?? new List<string>();
+
+        RemoteTimeCreated = meta.TimeCreated;
+
+        RemoteTimeUpdated = meta.TimeUpdated;
+
+        if (meta.TimeUpdated > 0 && Info.TimeUpdated > 0 && meta.TimeUpdated > Info.TimeUpdated)
+
+            HasUpdate = true;
+
+
+
+        OnPropertyChanged(nameof(Title));
+
+        OnPropertyChanged(nameof(OriginalDescription));
+
+        OnPropertyChanged(nameof(DisplayDescription));
+
+        OnPropertyChanged(nameof(HasRealDescription));
+
+        OnPropertyChanged(nameof(ShortSummary));
+
     }
 
     public void EvaluateDependencies(HashSet<string> installedIds)
@@ -329,50 +381,94 @@ public sealed class CollectionSummaryRow : ObservableObject
     public ImageSource? Thumbnail { get => _thumbnail; set => SetProperty(ref _thumbnail, value); }
 }
 
-public sealed class CollectionModRow : ObservableObject
-{
-    private bool _isChecked;
-    private bool _isInstalled;
-    private ImageSource? _thumbnail;
-
-    public required string ModId { get; init; }
-    public string Title { get; init; } = "";
-    public string Description { get; init; } = "";
-    public long FileSize { get; init; }
-    public string? PreviewUrl { get; init; }
-    public bool IsUnavailable { get; init; }
-    public string UnavailableBadge { get; init; } = "";
-
-    public string SizeText
-    {
-        get
-        {
-            if (IsUnavailable || FileSize <= 0) return "-";
-            string[] units = { "B", "KB", "MB", "GB" };
-            double size = FileSize;
-            int idx = 0;
-            while (size >= 1024 && idx < units.Length - 1) { size /= 1024; idx++; }
-            return $"{size:F2} {units[idx]}";
-        }
-    }
-
-    public string ShortDescription
-    {
-        get
-        {
-            if (IsUnavailable)
-                return Loc.Instance.T($"ID: {ModId} · 已被作者删除、隐藏或设为私密，无法下载", $"ID: {ModId} · Removed, hidden, or private on Steam");
-            if (string.IsNullOrWhiteSpace(Description)) return $"ID: {ModId}";
-            var oneLine = Regex.Replace(TextTranslatorService.CleanSteamBbCode(Description), @"[\r\n\t]+", " ");
-            oneLine = Regex.Replace(oneLine, @"\s{2,}", " ").Trim();
-            return oneLine.Length > 100 ? oneLine[..100] + "..." : oneLine;
-        }
-    }
-
-    public bool IsInstalled { get => _isInstalled; set => SetProperty(ref _isInstalled, value); }
-    public bool IsChecked { get => _isChecked; set => SetProperty(ref _isChecked, value); }
-    public ImageSource? Thumbnail { get => _thumbnail; set => SetProperty(ref _thumbnail, value); }
-}
+public sealed class CollectionModRow : ObservableObject
+
+{
+
+    private bool _isChecked;
+
+    private bool _isInstalled;
+
+    private ImageSource? _thumbnail;
+
+
+
+    public required string ModId { get; init; }
+
+    public string Title { get; init; } = "";
+
+    public string Description { get; init; } = "";
+
+    public long FileSize { get; init; }
+
+    public string? PreviewUrl { get; init; }
+
+    public bool IsUnavailable { get; init; }
+
+    public string UnavailableBadge { get; init; } = "";
+
+
+
+    public string SizeText
+
+    {
+
+        get
+
+        {
+
+            if (IsUnavailable || FileSize <= 0) return "-";
+
+            string[] units = { "B", "KB", "MB", "GB" };
+
+            double size = FileSize;
+
+            int idx = 0;
+
+            while (size >= 1024 && idx < units.Length - 1) { size /= 1024; idx++; }
+
+            return $"{size:F2} {units[idx]}";
+
+        }
+
+    }
+
+
+
+    public string ShortDescription
+
+    {
+
+        get
+
+        {
+
+            if (IsUnavailable)
+
+                return Loc.Instance.T($"ID: {ModId} · 已被作者删除、隐藏或设为私密，无法下载", $"ID: {ModId} · Removed, hidden, or private on Steam");
+
+            if (string.IsNullOrWhiteSpace(Description)) return $"ID: {ModId}";
+
+            var oneLine = Regex.Replace(TextTranslatorService.CleanSteamBbCode(Description), @"[\r\n\t]+", " ");
+
+            oneLine = Regex.Replace(oneLine, @"\s{2,}", " ").Trim();
+
+            return oneLine.Length > 100 ? oneLine[..100] + "..." : oneLine;
+
+        }
+
+    }
+
+
+
+    public bool IsInstalled { get => _isInstalled; set => SetProperty(ref _isInstalled, value); }
+
+    public bool IsChecked { get => _isChecked; set => SetProperty(ref _isChecked, value); }
+
+    public ImageSource? Thumbnail { get => _thumbnail; set => SetProperty(ref _thumbnail, value); }
+
+}
+
 
 public sealed class UploadModRow : ObservableObject
 {

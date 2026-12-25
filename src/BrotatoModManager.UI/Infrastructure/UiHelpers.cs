@@ -190,59 +190,112 @@ public static class WorkshopMetaCacheService
         }
     }
 
-        public static void UpsertRange(IEnumerable<RichWorkshopMetadata> items)
-    {
-        lock (Sync)
-        {
-            var dict = LoadAll();
-            foreach (var item in items)
-            {
-                if (dict.TryGetValue(item.ModId, out var old))
-                {
-                    var titles = MergeDict(old.LocalizedTitles, item.LocalizedTitles);
-                    var descs = MergeDict(old.LocalizedDescriptions, item.LocalizedDescriptions);
-                    dict[item.ModId] = item with
-                    {
-                        LocalizedTitles = titles,
-                        LocalizedDescriptions = descs
-                    };
-                }
-                else
-                {
-                    dict[item.ModId] = item;
-                }
-            }
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(CacheFile)!);
-                var json = JsonSerializer.Serialize(dict, new JsonSerializerOptions
-                {
-                    WriteIndented = true,
-                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-                });
-                File.WriteAllText(CacheFile, json, new UTF8Encoding(false));
-            }
-            catch { }
-        }
-    }
-
-    private static Dictionary<string, string>? MergeDict(
-        Dictionary<string, string>? existing,
-        Dictionary<string, string>? incoming)
-    {
-        if (existing is null && incoming is null) return null;
-        var merged = existing is not null
-            ? new Dictionary<string, string>(existing, StringComparer.OrdinalIgnoreCase)
-            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (incoming is not null)
-        {
-            foreach (var kv in incoming)
-            {
-                if (!string.IsNullOrWhiteSpace(kv.Value))
-                    merged[kv.Key] = kv.Value;
-            }
-        }
-        return merged.Count > 0 ? merged : null;
+        public static void UpsertRange(IEnumerable<RichWorkshopMetadata> items)
+
+    {
+
+        lock (Sync)
+
+        {
+
+            var dict = LoadAll();
+
+            foreach (var item in items)
+
+            {
+
+                if (dict.TryGetValue(item.ModId, out var old))
+
+                {
+
+                    var titles = MergeDict(old.LocalizedTitles, item.LocalizedTitles);
+
+                    var descs = MergeDict(old.LocalizedDescriptions, item.LocalizedDescriptions);
+
+                    dict[item.ModId] = item with
+
+                    {
+
+                        LocalizedTitles = titles,
+
+                        LocalizedDescriptions = descs
+
+                    };
+
+                }
+
+                else
+
+                {
+
+                    dict[item.ModId] = item;
+
+                }
+
+            }
+
+            try
+
+            {
+
+                Directory.CreateDirectory(Path.GetDirectoryName(CacheFile)!);
+
+                var json = JsonSerializer.Serialize(dict, new JsonSerializerOptions
+
+                {
+
+                    WriteIndented = true,
+
+                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+
+                });
+
+                File.WriteAllText(CacheFile, json, new UTF8Encoding(false));
+
+            }
+
+            catch { }
+
+        }
+
+    }
+
+
+
+    private static Dictionary<string, string>? MergeDict(
+
+        Dictionary<string, string>? existing,
+
+        Dictionary<string, string>? incoming)
+
+    {
+
+        if (existing is null && incoming is null) return null;
+
+        var merged = existing is not null
+
+            ? new Dictionary<string, string>(existing, StringComparer.OrdinalIgnoreCase)
+
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        if (incoming is not null)
+
+        {
+
+            foreach (var kv in incoming)
+
+            {
+
+                if (!string.IsNullOrWhiteSpace(kv.Value))
+
+                    merged[kv.Key] = kv.Value;
+
+            }
+
+        }
+
+        return merged.Count > 0 ? merged : null;
+
     }
 }
 
@@ -299,13 +352,13 @@ public static partial class TextTranslatorService
     {
         if (string.IsNullOrWhiteSpace(raw)) return "";
         var s = raw.Replace("\r\n", "\n");
-        s = Regex.Replace(s, @"\[img\].*?\[/img\]", "", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        s = Regex.Replace(s, @"\[img[^\]]*\].*?\[/img\]", "", RegexOptions.IgnoreCase | RegexOptions.Singleline);
         s = Regex.Replace(s, @"\[previewyoutube=[^\]]*\].*?\[/previewyoutube\]", "", RegexOptions.IgnoreCase | RegexOptions.Singleline);
         s = Regex.Replace(s, @"\[url=([^\]]+)\](.*?)\[/url\]", "$2", RegexOptions.IgnoreCase | RegexOptions.Singleline);
         s = Regex.Replace(s, @"\[h[1-6]\]", "\n", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"\[/h[1-6]\]", "\n", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"\[\*\]", "\n• ", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"\[/?(b|i|u|s|strike|code|list|olist|quote|spoiler|table|tr|td|th|noparse|indent|hr|p|center)[^\]]*\]", "", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\[/?(?:b|i|u|s|strike|code|list|olist|ul|ol|quote|spoiler|table|tr|td|th|cell|noparse|indent|hr|p|center|left|right|fill|color|bgcolor|fgcolor|font|font_size|size|outline_size|outline_color|wave|pulse|tornado|shake|fade|rainbow|hint|meta|url)(?:[=\s][^\]]*)?\]", "", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"\n{3,}", "\n\n");
         return s.Trim();
     }

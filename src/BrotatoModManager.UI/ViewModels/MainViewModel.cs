@@ -708,24 +708,45 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
 
     private async Task AutoHydrateMissingMetadataAsync()
     {
-        var cachedMeta = WorkshopMetaCacheService.LoadAll();
-        var steamLang = UiSettings.Load().SteamLanguageParam;
-        var missing = Mods.Where(m => m.IsWorkshopId && (m.Thumbnail is null || !cachedMeta.TryGetValue(m.ModId, out var cm) || cm.LocalizedTitles is null || !cm.LocalizedTitles.ContainsKey(steamLang))).ToList();
+        await HydrateMissingLanguageMetaAsync(UiSettings.Load().SteamLanguageParam);
+    }
+
+    private async Task HydrateMissingLanguageMetaAsync(string steamLang)
+    {
+        var sessionAtStart = CurrentSession;
+        if (sessionAtStart is null || Mods.Count == 0) return;
+
+        var cachedMeta = WorkshopMetaCacheService.GetSnapshot();
+        var missing = Mods.Where(m => m.IsWorkshopId &&
+                                      (!cachedMeta.TryGetValue(m.ModId, out var cm) ||
+                                       cm.LocalizedTitles is null ||
+                                       !cm.LocalizedTitles.ContainsKey(steamLang))).ToList();
         if (missing.Count == 0) return;
+
         try
         {
-            var map = await WorkshopApiExtensions.FetchRichBatchAsync(missing.Select(m => m.ModId));
+            var map = await SteamWorkshopClient.FetchRichBatchAsync(
+                missing.Select(m => m.ModId),
+                WorkshopMetaCacheService.UpsertRange,
+                steamLanguage: steamLang);
+
+            if (CurrentSession != sessionAtStart) return;
+            var mergedSnapshot = WorkshopMetaCacheService.GetSnapshot();
+
             foreach (var row in missing)
             {
-                if (!map.TryGetValue(row.ModId, out var meta)) continue;
-                row.ApplyWorkshopMeta(meta);
-                var thumb = await ThumbnailCacheService.GetOrDownloadAsync(row.ModId, meta.PreviewUrl);
-                if (thumb is not null) row.Thumbnail = thumb;
+                if (mergedSnapshot.TryGetValue(row.ModId, out var merged))
+                    row.ApplyWorkshopMeta(merged);
+                else if (map.TryGetValue(row.ModId, out var meta))
+                    row.ApplyWorkshopMeta(meta);
             }
+
             UpdateAvailableCount = Mods.Count(m => m.HasUpdate);
+            RebuildInstancesView(sessionAtStart);
         }
         catch { }
     }
+
 
     public void SortBy(string member, ListSortDirection direction)
     {
@@ -1612,41 +1633,6 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         _ = HydrateMissingLanguageMetaAsync(s.SteamLanguageParam);
     }
 
-    private async Task HydrateMissingLanguageMetaAsync(string steamLang)
-    {
-        var sessionAtStart = CurrentSession;
-        if (sessionAtStart is null || Mods.Count == 0) return;
-
-        var cachedMeta = WorkshopMetaCacheService.GetSnapshot();
-        var missing = Mods.Where(m => m.IsWorkshopId &&
-            (!cachedMeta.TryGetValue(m.ModId, out var cm) ||
-             cm.LocalizedTitles is null ||
-             !cm.LocalizedTitles.ContainsKey(steamLang))).ToList();
-        if (missing.Count == 0) return;
-
-        try
-        {
-            var map = await SteamWorkshopClient.FetchRichBatchAsync(
-                missing.Select(m => m.ModId),
-                WorkshopMetaCacheService.UpsertRange,
-                steamLanguage: steamLang);
-
-            if (CurrentSession != sessionAtStart) return;
-            var mergedSnapshot = WorkshopMetaCacheService.GetSnapshot();
-
-            foreach (var row in missing)
-            {
-                if (mergedSnapshot.TryGetValue(row.ModId, out var merged))
-                    row.ApplyWorkshopMeta(merged);
-                else if (map.TryGetValue(row.ModId, out var meta))
-                    row.ApplyWorkshopMeta(meta);
-            }
-
-            UpdateAvailableCount = Mods.Count(m => m.HasUpdate);
-            RebuildInstancesView(sessionAtStart);
-        }
-        catch { }
-    }
 
     private void AutoSaveSettings()
     {
@@ -1671,6 +1657,7 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         GamePaths.SaveConfig(new AppConfig(CurrentSession?.GameRootDir ?? old.GameRootPath, string.IsNullOrWhiteSpace(SteamCmdPath) ? null : SteamCmdPath.Trim()));
 
         var s = UiSettings.Load();
+        var prevLang = s.SteamLanguageParam;
         s.Language = SelectedLanguage;
         s.KeepLogsOnLaunch = KeepLogsOnLaunch;
         s.EnablePackageSafetyScan = EnableSafetyScan;
@@ -1679,7 +1666,8 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         s.BlockedExtensions = BlockedExtensionsText.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
             .Select(x => x.StartsWith('.') ? x.Trim() : "." + x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         UiSettings.Save(s);
-        ApplyLanguageRefresh(s);
+        if (!string.Equals(prevLang, s.SteamLanguageParam, StringComparison.OrdinalIgnoreCase) || showToast)
+            ApplyLanguageRefresh(s);
 
         if (!string.IsNullOrWhiteSpace(s.DefaultCompatGameVersion)) CompatGameVer = s.DefaultCompatGameVersion;
         RefreshSteamCmdStatus();
@@ -1780,7 +1768,9 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
             enabledNow,
             Loc.Instance.T("默认实例", "Default"));
 
-        var installedById = Mods.ToDictionary(m => m.ModId, m => m, StringComparer.OrdinalIgnoreCase);
+        var installedById = Mods
+            .GroupBy(m => m.ModId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(m => m.IsEnabled).First(), StringComparer.OrdinalIgnoreCase);
         var metaCache = WorkshopMetaCacheService.GetSnapshot();
 
         Instances.Clear();

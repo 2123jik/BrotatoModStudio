@@ -23,7 +23,7 @@ public static partial class WorkshopDownloader
     private static HttpClient Http => SharedHttp.Download;
     private const string SteamCmdDownloadUrl = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip";
 
-    [GeneratedRegex(@"steamcommunity\.com/sharedfiles/filedetails/\?id=(\d+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"steamcommunity\.com/sharedfiles/filedetails/[?&]id=(\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex UrlIdRegex();
 
     public static bool TryExtractWorkshopId(string input, out string modId)
