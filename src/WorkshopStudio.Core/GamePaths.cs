@@ -80,7 +80,12 @@ public sealed partial class GamePaths
     public static void SaveConfig(AppConfig config)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(ConfigFilePath)!);
-        File.WriteAllText(ConfigFilePath, JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true }));
+        var tmp = ConfigFilePath + ".tmp";
+        File.WriteAllText(
+            tmp,
+            JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true }),
+            new System.Text.UTF8Encoding(false));
+        File.Move(tmp, ConfigFilePath, overwrite: true);
     }
 
     public static GamePaths Resolve(string? explicitPath = null, string? overrideAppId = null)
@@ -107,8 +112,10 @@ public sealed partial class GamePaths
 
     public static GamePaths? TryResolveFromAnyPath(string path, string? overrideAppId = null)
     {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        path = path.Trim().Trim('"');
         if (File.Exists(path)) path = Path.GetDirectoryName(path)!;
-        if (!Directory.Exists(path)) return null;
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path)) return null;
 
         var rootDir = FindGameRoot(new DirectoryInfo(Path.GetFullPath(path)));
         var steamSettingsList = FindAndScoreSteamSettings(rootDir);
@@ -122,7 +129,10 @@ public sealed partial class GamePaths
         appId ??= "0";
         var emuType = DetectEmulatorType(rootDir, steamSettings, iniInfo.HasColdClientIni);
 
-        var existingWorkshop = FindDirLimited(rootDir, "workshop", maxDepth: 5);
+        var stdWorkshop = Path.Combine(rootDir, "steamapps", "workshop");
+        var existingWorkshop = Directory.Exists(stdWorkshop)
+            ? stdWorkshop
+            : FindDirLimited(rootDir, "workshop", maxDepth: 5);
         string workshopContentDir;
         if (existingWorkshop is not null)
         {
@@ -170,7 +180,7 @@ public sealed partial class GamePaths
             names.Add(Path.GetFileNameWithoutExtension(LauncherExePath));
 
         var hits = new List<string>();
-        var rootFull = Path.GetFullPath(GameRootDir);
+        var rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(GameRootDir)) + Path.DirectorySeparatorChar;
 
         foreach (var procName in names)
         {
@@ -215,6 +225,7 @@ public sealed partial class GamePaths
 
     private static string FindGameRoot(DirectoryInfo start)
     {
+        DirectoryInfo? prev = null;
         for (var cur = start; cur is not null; cur = cur.Parent)
         {
             if (File.Exists(Path.Combine(cur.FullName, "steamclient64.ini")) ||
@@ -224,7 +235,14 @@ public sealed partial class GamePaths
                 return cur.FullName;
             }
             if (cur.Name.Equals("common", StringComparison.OrdinalIgnoreCase) && cur.Parent?.Parent is not null)
-                return cur.Parent.Parent.FullName;
+            {
+                var grand = cur.Parent.Parent.FullName;
+                bool isRealSteamLib = cur.Parent.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase) &&
+                                      !File.Exists(Path.Combine(grand, "steamclient64.ini")) &&
+                                      !File.Exists(Path.Combine(grand, "steamclient.ini"));
+                return isRealSteamLib ? (prev?.FullName ?? start.FullName) : grand;
+            }
+            prev = cur;
         }
         return start.FullName;
     }
@@ -242,7 +260,7 @@ public sealed partial class GamePaths
         {
             var appidFile = Path.Combine(steamSettings, "steam_appid.txt");
             if (File.Exists(appidFile))
-                appId = ReadDigits(File.ReadAllText(appidFile));
+                appId = ReadValidAppId(File.ReadAllText(appidFile));
         }
 
         foreach (var iniName in new[] { "steamclient64.ini", "steamclient.ini" })
@@ -251,7 +269,7 @@ public sealed partial class GamePaths
             if (!File.Exists(iniPath)) continue;
             hasColdClientIni = true;
             var text = File.ReadAllText(iniPath);
-            appId ??= MatchGroup1(IniAppIdRegex(), text);
+            appId ??= ReadValidAppId(MatchGroup1(IniAppIdRegex(), text));
             exe ??= MatchGroup1(IniExeRegex(), text);
             target ??= MatchGroup1(IniTargetRegex(), text);
             startIn ??= MatchGroup1(IniStartInRegex(), text);
@@ -261,7 +279,7 @@ public sealed partial class GamePaths
         if (appId is null)
         {
             var txt = FindFileLimited(rootDir, "steam_appid.txt", maxDepth: 4);
-            if (txt is not null) appId = ReadDigits(File.ReadAllText(txt));
+            if (txt is not null) appId = ReadValidAppId(File.ReadAllText(txt));
         }
 
         if (appId is null)
@@ -395,12 +413,18 @@ public sealed partial class GamePaths
     }
 
     private static string? MatchGroup1(Regex regex, string text)
-        => regex.Match(text) is { Success: true } m ? m.Groups[1].Value.Trim() : null;
-
-    private static string? ReadDigits(string s)
     {
+        var m = regex.Match(text);
+        if (!m.Success) return null;
+        var val = m.Groups[1].Value.Trim().Trim('"').Trim();
+        return string.IsNullOrEmpty(val) ? null : val;
+    }
+
+    private static string? ReadValidAppId(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return null;
         var m = Regex.Match(s, @"\d+");
-        return m.Success ? m.Value : null;
+        return m.Success && m.Value != "0" ? m.Value : null;
     }
 
     private static readonly HashSet<string> SkipDirs = new(StringComparer.OrdinalIgnoreCase)
