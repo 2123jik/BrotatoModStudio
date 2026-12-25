@@ -265,66 +265,126 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         ? Loc.Instance.T("正在取消...", "Canceling...")
         : Loc.Instance.T("取消", "Cancel");
 
-        private (Guid TaskId, CancellationToken Token) BeginBusyTask(string status, bool cancellable = true, bool indeterminate = true)
-    {
-        var prevCts = Interlocked.Exchange(ref _activeTaskCts, null);
-        try { prevCts?.Cancel(); } catch { }
-        prevCts?.Dispose();
-
-        var taskId = Guid.NewGuid();
-        _activeTaskId = taskId;
-        _isCanceling = false;
-        _activeTaskCts = cancellable ? new CancellationTokenSource() : null;
-        CanCancelTask = cancellable;
-        IsBusyIndeterminate = indeterminate;
-        BusyProgressPercent = 0;
-        BusyProgressText = "";
-        OnPropertyChanged(nameof(CancelTaskButtonText));
-        SetBusy(true, status);
-        return (taskId, _activeTaskCts?.Token ?? CancellationToken.None);
-    }
-
-    private void UpdateBusyProgress(int current, int total, string status)
-    {
-        if (total > 0)
-        {
-            IsBusyIndeterminate = false;
-            BusyProgressPercent = Math.Clamp(current * 100.0 / total, 0, 100);
-            BusyProgressText = $"{current}/{total}";
-        }
-        BusyStatusText = status;
-    }
-
-    private void EndBusyTask(Guid taskId)
-    {
-        if (_activeTaskId != taskId) return;
-        var old = Interlocked.Exchange(ref _activeTaskCts, null);
-        old?.Dispose();
-        _isCanceling = false;
-        CanCancelTask = false;
-        IsBusyIndeterminate = true;
-        BusyProgressPercent = 0;
-        BusyProgressText = "";
-        OnPropertyChanged(nameof(CancelTaskButtonText));
-        SetBusy(false, Loc.Instance.StatusReady);
-    }
-
-    public void Dispose()
-    {
-        _processTimer.Stop();
-        CancelActiveTask();
-    }
-
-    public void CancelActiveTask()
-    {
-        var cts = _activeTaskCts;
-        if (cts is null || _isCanceling) return;
-        _isCanceling = true;
-        OnPropertyChanged(nameof(CancelTaskButtonText));
-        BusyStatusText = Loc.Instance.T("正在取消当前任务...", "Canceling task...");
-        CommandManager.InvalidateRequerySuggested();
-        try { cts.Cancel(); }
-        catch (ObjectDisposedException) { }
+        private (Guid TaskId, CancellationToken Token) BeginBusyTask(string status, bool cancellable = true, bool indeterminate = true)
+
+    {
+
+        var prevCts = Interlocked.Exchange(ref _activeTaskCts, null);
+
+        try { prevCts?.Cancel(); } catch { }
+
+        prevCts?.Dispose();
+
+
+
+        var taskId = Guid.NewGuid();
+
+        _activeTaskId = taskId;
+
+        _isCanceling = false;
+
+        _activeTaskCts = cancellable ? new CancellationTokenSource() : null;
+
+        CanCancelTask = cancellable;
+
+        IsBusyIndeterminate = indeterminate;
+
+        BusyProgressPercent = 0;
+
+        BusyProgressText = "";
+
+        OnPropertyChanged(nameof(CancelTaskButtonText));
+
+        SetBusy(true, status);
+
+        return (taskId, _activeTaskCts?.Token ?? CancellationToken.None);
+
+    }
+
+
+
+    private void UpdateBusyProgress(int current, int total, string status)
+
+    {
+
+        if (total > 0)
+
+        {
+
+            IsBusyIndeterminate = false;
+
+            BusyProgressPercent = Math.Clamp(current * 100.0 / total, 0, 100);
+
+            BusyProgressText = $"{current}/{total}";
+
+        }
+
+        BusyStatusText = status;
+
+    }
+
+
+
+    private void EndBusyTask(Guid taskId)
+
+    {
+
+        if (_activeTaskId != taskId) return;
+
+        var old = Interlocked.Exchange(ref _activeTaskCts, null);
+
+        old?.Dispose();
+
+        _isCanceling = false;
+
+        CanCancelTask = false;
+
+        IsBusyIndeterminate = true;
+
+        BusyProgressPercent = 0;
+
+        BusyProgressText = "";
+
+        OnPropertyChanged(nameof(CancelTaskButtonText));
+
+        SetBusy(false, Loc.Instance.StatusReady);
+
+    }
+
+
+
+    public void Dispose()
+
+    {
+
+        _processTimer.Stop();
+
+        CancelActiveTask();
+
+    }
+
+
+
+    public void CancelActiveTask()
+
+    {
+
+        var cts = _activeTaskCts;
+
+        if (cts is null || _isCanceling) return;
+
+        _isCanceling = true;
+
+        OnPropertyChanged(nameof(CancelTaskButtonText));
+
+        BusyStatusText = Loc.Instance.T("正在取消当前任务...", "Canceling task...");
+
+        CommandManager.InvalidateRequerySuggested();
+
+        try { cts.Cancel(); }
+
+        catch (ObjectDisposedException) { }
+
     }
     public bool IsDragOver { get => _isDragOver; set => SetProperty(ref _isDragOver, value); }
     public bool ForceWhenRunning { get => _forceWhenRunning; set => SetProperty(ref _forceWhenRunning, value); }
@@ -649,7 +709,8 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
     private async Task AutoHydrateMissingMetadataAsync()
     {
         var cachedMeta = WorkshopMetaCacheService.LoadAll();
-        var missing = Mods.Where(m => m.IsWorkshopId && (m.Thumbnail is null || !cachedMeta.ContainsKey(m.ModId))).ToList();
+        var steamLang = UiSettings.Load().SteamLanguageParam;
+        var missing = Mods.Where(m => m.IsWorkshopId && (m.Thumbnail is null || !cachedMeta.TryGetValue(m.ModId, out var cm) || cm.LocalizedTitles is null || !cm.LocalizedTitles.ContainsKey(steamLang))).ToList();
         if (missing.Count == 0) return;
         try
         {
@@ -726,116 +787,226 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         NotifyEmptyStates();
     }
 
-        private void ToggleSingleModEnabled(InstalledModRow row) => _ = ToggleSingleModEnabledAsync(row);
-
-    private async Task ToggleSingleModEnabledAsync(InstalledModRow row)
-    {
-        if (CurrentSession is null) return;
-        var session = CurrentSession;
-        if (!await _busyOpGate.WaitAsync(0)) return;
-        var (taskId, _) = BeginBusyTask(row.Title, cancellable: false, indeterminate: true);
-        try
-        {
-            bool next = !row.IsEnabled;
-            var progress = new Progress<string>(Log);
-            await Task.Run(() =>
-            {
-                ModManagerService.SetModEnabled(session, row.ModId, next, ForceWhenRunning, progress);
-                ModInstanceService.UpdateActiveEnabledDelta(
-                    session.GameRootDir, session.WorkshopAppId,
-                    next ? new[] { row.ModId } : null,
-                    next ? null : new[] { row.ModId });
-            });
-        }
-        catch (Exception ex) { PushToast(ToastKind.Error, row.Title, ex.Message); }
-        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
-        await RefreshWorkspaceAsync();
-    }
-
-    public void ToggleSelectedModsEnabled()
-    {
-        if (CurrentSession is null || SelectedMods.Count == 0) return;
-        SetSelectedModsEnabled(SelectedMods.Any(m => !m.IsEnabled));
-    }
-
-    private void SetSelectedModsEnabled(bool enable) => _ = SetSelectedModsEnabledAsync(enable);
-
-    private async Task SetSelectedModsEnabledAsync(bool enable)
-    {
-        if (CurrentSession is null || SelectedMods.Count == 0) return;
-        var session = CurrentSession;
-        var changed = SelectedMods.Where(m => m.IsEnabled != enable).ToList();
-        if (changed.Count == 0) return;
-        if (!await _busyOpGate.WaitAsync(0)) return;
-
-        var (taskId, _) = BeginBusyTask(
-            Loc.Instance.T(enable ? "正在启用..." : "正在禁用...", enable ? "Enabling..." : "Disabling..."),
-            cancellable: false, indeterminate: false);
-        try
-        {
-            var progress = new Progress<string>(Log);
-            await Task.Run(() =>
-            {
-                for (int i = 0; i < changed.Count; i++)
-                {
-                    var r = changed[i];
-                    Application.Current?.Dispatcher.Invoke(() => UpdateBusyProgress(i + 1, changed.Count, r.Title));
-                    ModManagerService.SetModEnabled(session, r.ModId, enable, ForceWhenRunning, progress);
-                }
-                var ids = changed.Select(r => r.ModId).ToList();
-                ModInstanceService.UpdateActiveEnabledDelta(
-                    session.GameRootDir, session.WorkshopAppId,
-                    enable ? ids : null,
-                    enable ? null : ids);
-            });
-        }
-        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
-        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
-        await RefreshWorkspaceAsync();
-    }
-
-    private void DeleteSelectedMods() => _ = DeleteSelectedModsAsync();
-
-    private async Task DeleteSelectedModsAsync()
-    {
-        if (CurrentSession is null || SelectedMods.Count == 0) return;
-        var session = CurrentSession;
-        var targets = SelectedMods.ToList();
-        var msg = targets.Count == 1
-            ? Loc.Instance.T($"确定删除 [{targets[0].Title}]？\n文件将移入 Windows 系统回收站。", $"Delete [{targets[0].Title}] to Recycle Bin?")
-            : Loc.Instance.T($"确定删除选中的 {targets.Count} 个 Mod？\n文件将移入 Windows 系统回收站。", $"Delete {targets.Count} selected mods to Recycle Bin?");
-        if (!DarkConfirmDialog.Show(
-                Application.Current.MainWindow,
-                Loc.Instance.BtnDelete,
-                msg,
-                Loc.Instance.BtnDelete,
-                Loc.Instance.T("取消", "Cancel"),
-                isDanger: true))
-            return;
-
-        if (!await _busyOpGate.WaitAsync(0)) return;
-        var (taskId, _) = BeginBusyTask(Loc.Instance.T("正在删除...", "Deleting..."), cancellable: false, indeterminate: false);
-        try
-        {
-            var progress = new Progress<string>(Log);
-            await Task.Run(() =>
-            {
-                for (int i = 0; i < targets.Count; i++)
-                {
-                    var mod = targets[i];
-                    Application.Current?.Dispatcher.Invoke(() => UpdateBusyProgress(i + 1, targets.Count, mod.Title));
-                    ModManagerService.DeleteModToRecycleBin(session, mod.ModId, mod.IsEnabled, ForceWhenRunning, progress);
-                }
-                ModInstanceService.UpdateActiveEnabledDelta(
-                    session.GameRootDir, session.WorkshopAppId,
-                    null, targets.Select(t => t.ModId));
-            });
-            PushToast(ToastKind.Success, Loc.Instance.BtnDelete, $"{targets.Count} mod(s)");
-        }
-        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
-        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
-        await RefreshWorkspaceAsync();
-    }
+        private void ToggleSingleModEnabled(InstalledModRow row) => _ = ToggleSingleModEnabledAsync(row);
+
+
+
+    private async Task ToggleSingleModEnabledAsync(InstalledModRow row)
+
+    {
+
+        if (CurrentSession is null) return;
+
+        var session = CurrentSession;
+
+        if (!await _busyOpGate.WaitAsync(0)) return;
+
+        var (taskId, _) = BeginBusyTask(row.Title, cancellable: false, indeterminate: true);
+
+        try
+
+        {
+
+            bool next = !row.IsEnabled;
+
+            var progress = new Progress<string>(Log);
+
+            await Task.Run(() =>
+
+            {
+
+                ModManagerService.SetModEnabled(session, row.ModId, next, ForceWhenRunning, progress);
+
+                ModInstanceService.UpdateActiveEnabledDelta(
+
+                    session.GameRootDir, session.WorkshopAppId,
+
+                    next ? new[] { row.ModId } : null,
+
+                    next ? null : new[] { row.ModId });
+
+            });
+
+        }
+
+        catch (Exception ex) { PushToast(ToastKind.Error, row.Title, ex.Message); }
+
+        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
+
+        await RefreshWorkspaceAsync();
+
+    }
+
+
+
+    public void ToggleSelectedModsEnabled()
+
+    {
+
+        if (CurrentSession is null || SelectedMods.Count == 0) return;
+
+        SetSelectedModsEnabled(SelectedMods.Any(m => !m.IsEnabled));
+
+    }
+
+
+
+    private void SetSelectedModsEnabled(bool enable) => _ = SetSelectedModsEnabledAsync(enable);
+
+
+
+    private async Task SetSelectedModsEnabledAsync(bool enable)
+
+    {
+
+        if (CurrentSession is null || SelectedMods.Count == 0) return;
+
+        var session = CurrentSession;
+
+        var changed = SelectedMods.Where(m => m.IsEnabled != enable).ToList();
+
+        if (changed.Count == 0) return;
+
+        if (!await _busyOpGate.WaitAsync(0)) return;
+
+
+
+        var (taskId, _) = BeginBusyTask(
+
+            Loc.Instance.T(enable ? "正在启用..." : "正在禁用...", enable ? "Enabling..." : "Disabling..."),
+
+            cancellable: false, indeterminate: false);
+
+        try
+
+        {
+
+            var progress = new Progress<string>(Log);
+
+            await Task.Run(() =>
+
+            {
+
+                for (int i = 0; i < changed.Count; i++)
+
+                {
+
+                    var r = changed[i];
+
+                    Application.Current?.Dispatcher.Invoke(() => UpdateBusyProgress(i + 1, changed.Count, r.Title));
+
+                    ModManagerService.SetModEnabled(session, r.ModId, enable, ForceWhenRunning, progress);
+
+                }
+
+                var ids = changed.Select(r => r.ModId).ToList();
+
+                ModInstanceService.UpdateActiveEnabledDelta(
+
+                    session.GameRootDir, session.WorkshopAppId,
+
+                    enable ? ids : null,
+
+                    enable ? null : ids);
+
+            });
+
+        }
+
+        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
+
+        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
+
+        await RefreshWorkspaceAsync();
+
+    }
+
+
+
+    private void DeleteSelectedMods() => _ = DeleteSelectedModsAsync();
+
+
+
+    private async Task DeleteSelectedModsAsync()
+
+    {
+
+        if (CurrentSession is null || SelectedMods.Count == 0) return;
+
+        var session = CurrentSession;
+
+        var targets = SelectedMods.ToList();
+
+        var msg = targets.Count == 1
+
+            ? Loc.Instance.T($"确定删除 [{targets[0].Title}]？\n文件将移入 Windows 系统回收站。", $"Delete [{targets[0].Title}] to Recycle Bin?")
+
+            : Loc.Instance.T($"确定删除选中的 {targets.Count} 个 Mod？\n文件将移入 Windows 系统回收站。", $"Delete {targets.Count} selected mods to Recycle Bin?");
+
+        if (!DarkConfirmDialog.Show(
+
+                Application.Current.MainWindow,
+
+                Loc.Instance.BtnDelete,
+
+                msg,
+
+                Loc.Instance.BtnDelete,
+
+                Loc.Instance.T("取消", "Cancel"),
+
+                isDanger: true))
+
+            return;
+
+
+
+        if (!await _busyOpGate.WaitAsync(0)) return;
+
+        var (taskId, _) = BeginBusyTask(Loc.Instance.T("正在删除...", "Deleting..."), cancellable: false, indeterminate: false);
+
+        try
+
+        {
+
+            var progress = new Progress<string>(Log);
+
+            await Task.Run(() =>
+
+            {
+
+                for (int i = 0; i < targets.Count; i++)
+
+                {
+
+                    var mod = targets[i];
+
+                    Application.Current?.Dispatcher.Invoke(() => UpdateBusyProgress(i + 1, targets.Count, mod.Title));
+
+                    ModManagerService.DeleteModToRecycleBin(session, mod.ModId, mod.IsEnabled, ForceWhenRunning, progress);
+
+                }
+
+                ModInstanceService.UpdateActiveEnabledDelta(
+
+                    session.GameRootDir, session.WorkshopAppId,
+
+                    null, targets.Select(t => t.ModId));
+
+            });
+
+            PushToast(ToastKind.Success, Loc.Instance.BtnDelete, $"{targets.Count} mod(s)");
+
+        }
+
+        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
+
+        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
+
+        await RefreshWorkspaceAsync();
+
+    }
+
 
 
     private void ExportModList()
@@ -849,43 +1020,80 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
             PushToast(ToastKind.Success, Loc.Instance.BtnExportList, win.ResultMessage);
     }
 
-        private async Task CheckUpdatesAndThumbnailsAsync()
-    {
-        if (CurrentSession is null || Mods.Count == 0) return;
-        var rows = Mods.Where(m => m.IsWorkshopId).ToList();
-        if (rows.Count == 0) return;
-        if (!await _busyOpGate.WaitAsync(0)) return;
-
-        var (taskId, ct) = BeginBusyTask(Loc.Instance.T($"正在检查更新 ({rows.Count})...", $"Checking updates ({rows.Count})..."), cancellable: true, indeterminate: true);
-        try
-        {
-            var map = await WorkshopApiExtensions.FetchRichBatchAsync(rows.Select(r => r.ModId), ct);
-            int updates = 0;
-            int done = 0;
-            foreach (var row in rows)
-            {
-                ct.ThrowIfCancellationRequested();
-                done++;
-                UpdateBusyProgress(done, rows.Count, Loc.Instance.T($"正在刷新元数据：{row.Title}", $"Refreshing: {row.Title}"));
-
-                if (!map.TryGetValue(row.ModId, out var meta)) continue;
-                row.ApplyWorkshopMeta(meta);
-                if (row.HasUpdate) updates++;
-                var thumb = await ThumbnailCacheService.GetOrDownloadAsync(row.ModId, meta.PreviewUrl, ct);
-                if (thumb is not null) row.Thumbnail = thumb;
-            }
-            UpdateAvailableCount = Mods.Count(m => m.HasUpdate);
-            PushToast(ToastKind.Success, Loc.Instance.BtnCheckUpdates, $"{map.Count} checked · {updates} updates");
-        }
-        catch (OperationCanceledException)
-        {
-            UpdateAvailableCount = Mods.Count(m => m.HasUpdate);
-            Log("[已取消] 检查更新已中止。");
-            PushToast(ToastKind.Warning, Loc.Instance.BtnCheckUpdates, Loc.Instance.T("已取消", "Canceled"));
-        }
-        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
-        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
-    }
+        private async Task CheckUpdatesAndThumbnailsAsync()
+
+    {
+
+        if (CurrentSession is null || Mods.Count == 0) return;
+
+        var rows = Mods.Where(m => m.IsWorkshopId).ToList();
+
+        if (rows.Count == 0) return;
+
+        if (!await _busyOpGate.WaitAsync(0)) return;
+
+
+
+        var (taskId, ct) = BeginBusyTask(Loc.Instance.T($"正在检查更新 ({rows.Count})...", $"Checking updates ({rows.Count})..."), cancellable: true, indeterminate: true);
+
+        try
+
+        {
+
+            var map = await WorkshopApiExtensions.FetchRichBatchAsync(rows.Select(r => r.ModId), ct);
+
+            int updates = 0;
+
+            int done = 0;
+
+            foreach (var row in rows)
+
+            {
+
+                ct.ThrowIfCancellationRequested();
+
+                done++;
+
+                UpdateBusyProgress(done, rows.Count, Loc.Instance.T($"正在刷新元数据：{row.Title}", $"Refreshing: {row.Title}"));
+
+
+
+                if (!map.TryGetValue(row.ModId, out var meta)) continue;
+
+                row.ApplyWorkshopMeta(meta);
+
+                if (row.HasUpdate) updates++;
+
+                var thumb = await ThumbnailCacheService.GetOrDownloadAsync(row.ModId, meta.PreviewUrl, ct);
+
+                if (thumb is not null) row.Thumbnail = thumb;
+
+            }
+
+            UpdateAvailableCount = Mods.Count(m => m.HasUpdate);
+
+            PushToast(ToastKind.Success, Loc.Instance.BtnCheckUpdates, $"{map.Count} checked · {updates} updates");
+
+        }
+
+        catch (OperationCanceledException)
+
+        {
+
+            UpdateAvailableCount = Mods.Count(m => m.HasUpdate);
+
+            Log("[已取消] 检查更新已中止。");
+
+            PushToast(ToastKind.Warning, Loc.Instance.BtnCheckUpdates, Loc.Instance.T("已取消", "Canceled"));
+
+        }
+
+        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
+
+        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
+
+    }
+
 
 
     public async void HandleDroppedPaths(string[] paths)
@@ -908,200 +1116,390 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         if (dlg.ShowDialog() == true) await InstallBatchAsync(dlg.FileNames, false);
     }
 
-        public async Task<(bool Ok, string Message)> InstallBatchAsync(
-        IEnumerable<string> targets,
-        bool offline,
-        bool expandCollections = true,
-        bool resolveDependencies = true)
-    {
-        if (CurrentSession is null) return (false, Loc.Instance.StatusUnbound);
-        var rawList = targets.ToList();
-        if (rawList.Count == 0) return (true, "");
-
-        await _busyOpGate.WaitAsync();
-        var (taskId, ct) = BeginBusyTask(Loc.Instance.T($"准备安装 ({rawList.Count})...", $"Preparing install ({rawList.Count})..."), cancellable: true, indeterminate: true);
-        int ok = 0, fail = 0;
-        bool canceled = false;
-        string lastMsg = "";
-        var installedIds = new List<string>();
-        var progress = new Progress<string>(Log);
-        try
-        {
-            List<string> list;
-            if (!offline && CurrentSession.UsesSteamWorkshop && (expandCollections || resolveDependencies))
-            {
-                var allInstalledSet = Mods.Select(m => m.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var enabledSet = Mods.Where(m => m.IsEnabled).Select(m => m.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-                var depResult = await SteamDependencyService.ExpandTargetsAndDependenciesAsync(
-                    rawList,
-                    expandCollections,
-                    allInstalledSet,
-                    enabledSet,
-                    progress,
-                    WorkshopMetaCacheService.UpsertRange,
-                    ct);
-
-                foreach (var enableId in depResult.DisabledDependenciesToEnable)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    try
-                    {
-                        var sessSnap = CurrentSession;
-                        await Task.Run(() => ModManagerService.SetModEnabled(sessSnap, enableId, true, ForceWhenRunning, progress), ct);
-                        installedIds.Add(enableId);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log($"[Warning] Failed to auto-enable dependency {enableId}: {ex.Message}");
-                    }
-                }
-
-                list = depResult.OrderedInstallTargets;
-            }
-            else
-            {
-                list = rawList;
-            }
-
-            if (list.Count == 0)
-            {
-                var emptyMsg = Loc.Instance.T("合集未包含可安装的 Mod", "Collection contains no mods");
-                PushToast(ToastKind.Warning, Loc.Instance.DlTabCollections, emptyMsg);
-                return (false, emptyMsg);
-            }
-
-            for (int i = 0; i < list.Count; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                var t = list[i];
-                var shortLabel = File.Exists(t) || Directory.Exists(t) ? Path.GetFileName(t) : t;
-                if (list.Count > 1)
-                    UpdateBusyProgress(i + 1, list.Count, Loc.Instance.T($"正在安装：{shortLabel}", $"Installing: {shortLabel}"));
-                else
-                    BusyStatusText = Loc.Instance.T($"正在安装：{shortLabel}", $"Installing: {shortLabel}");
-
-                try
-                {
-                    var (updated, installedModId, title) = await ModManagerService.InstallAsync(CurrentSession, t, offline, ForceWhenRunning, null, null, progress, ct);
-                    CurrentSession = updated;
-                    installedIds.Add(installedModId);
-                    lastMsg = title;
-                    ok++;
-                }
-                catch (OperationCanceledException)
-                {
-                    canceled = true;
-                    Log($"[已取消] 安装已中止: {shortLabel}");
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    lastMsg = ex.Message;
-                    Log($"[Error] {t}: {ex.Message}");
-                    PushToast(ToastKind.Error, shortLabel, ex.Message);
-                    fail++;
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            canceled = true;
-            Log("[已取消] 安装任务已中止。");
-        }
-        finally
-        {
-            EndBusyTask(taskId);
-            _busyOpGate.Release();
-        }
-
-        if (CurrentSession is not null && installedIds.Count > 0)
-            ModInstanceService.UpdateActiveEnabledDelta(CurrentSession.GameRootDir, CurrentSession.WorkshopAppId, installedIds, null);
-
-        await RefreshWorkspaceAsync();
-        if (canceled)
-        {
-            var summary = ok > 0
-                ? Loc.Instance.T($"已取消（已完成 {ok} 个）", $"Canceled ({ok} completed)")
-                : Loc.Instance.T("已取消", "Canceled");
-            PushToast(ToastKind.Warning, Loc.Instance.T("安装已取消", "Install Canceled"), summary);
-            return (false, summary);
-        }
-
-        if (ok > 0) PushToast(ToastKind.Success, Loc.Instance.T("安装完成", "Installed"), $"{ok} OK" + (fail > 0 ? $", {fail} failed" : ""));
-        return (fail == 0, ok == 1 && fail == 0 ? lastMsg : $"{ok} OK, {fail} failed");
-    }
+        public async Task<(bool Ok, string Message)> InstallBatchAsync(
+
+        IEnumerable<string> targets,
+
+        bool offline,
+
+        bool expandCollections = true,
+
+        bool resolveDependencies = true)
+
+    {
+
+        if (CurrentSession is null) return (false, Loc.Instance.StatusUnbound);
+
+        var rawList = targets.ToList();
+
+        if (rawList.Count == 0) return (true, "");
+
+
+
+        await _busyOpGate.WaitAsync();
+
+        var (taskId, ct) = BeginBusyTask(Loc.Instance.T($"准备安装 ({rawList.Count})...", $"Preparing install ({rawList.Count})..."), cancellable: true, indeterminate: true);
+
+        int ok = 0, fail = 0;
+
+        bool canceled = false;
+
+        string lastMsg = "";
+
+        var installedIds = new List<string>();
+
+        var progress = new Progress<string>(Log);
+
+        try
+
+        {
+
+            List<string> list;
+
+            if (!offline && CurrentSession.UsesSteamWorkshop && (expandCollections || resolveDependencies))
+
+            {
+
+                var allInstalledSet = Mods.Select(m => m.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var enabledSet = Mods.Where(m => m.IsEnabled).Select(m => m.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+
+
+                var depResult = await SteamDependencyService.ExpandTargetsAndDependenciesAsync(
+
+                    rawList,
+
+                    expandCollections,
+
+                    allInstalledSet,
+
+                    enabledSet,
+
+                    progress,
+
+                    WorkshopMetaCacheService.UpsertRange,
+
+                    ct);
+
+
+
+                foreach (var enableId in depResult.DisabledDependenciesToEnable)
+
+                {
+
+                    ct.ThrowIfCancellationRequested();
+
+                    try
+
+                    {
+
+                        var sessSnap = CurrentSession;
+
+                        await Task.Run(() => ModManagerService.SetModEnabled(sessSnap, enableId, true, ForceWhenRunning, progress), ct);
+
+                        installedIds.Add(enableId);
+
+                    }
+
+                    catch (Exception ex)
+
+                    {
+
+                        Log($"[Warning] Failed to auto-enable dependency {enableId}: {ex.Message}");
+
+                    }
+
+                }
+
+
+
+                list = depResult.OrderedInstallTargets;
+
+            }
+
+            else
+
+            {
+
+                list = rawList;
+
+            }
+
+
+
+            if (list.Count == 0)
+
+            {
+
+                var emptyMsg = Loc.Instance.T("合集未包含可安装的 Mod", "Collection contains no mods");
+
+                PushToast(ToastKind.Warning, Loc.Instance.DlTabCollections, emptyMsg);
+
+                return (false, emptyMsg);
+
+            }
+
+
+
+            for (int i = 0; i < list.Count; i++)
+
+            {
+
+                ct.ThrowIfCancellationRequested();
+
+                var t = list[i];
+
+                var shortLabel = File.Exists(t) || Directory.Exists(t) ? Path.GetFileName(t) : t;
+
+                if (list.Count > 1)
+
+                    UpdateBusyProgress(i + 1, list.Count, Loc.Instance.T($"正在安装：{shortLabel}", $"Installing: {shortLabel}"));
+
+                else
+
+                    BusyStatusText = Loc.Instance.T($"正在安装：{shortLabel}", $"Installing: {shortLabel}");
+
+
+
+                try
+
+                {
+
+                    var (updated, installedModId, title) = await ModManagerService.InstallAsync(CurrentSession, t, offline, ForceWhenRunning, null, null, progress, ct);
+
+                    CurrentSession = updated;
+
+                    installedIds.Add(installedModId);
+
+                    lastMsg = title;
+
+                    ok++;
+
+                }
+
+                catch (OperationCanceledException)
+
+                {
+
+                    canceled = true;
+
+                    Log($"[已取消] 安装已中止: {shortLabel}");
+
+                    break;
+
+                }
+
+                catch (Exception ex)
+
+                {
+
+                    lastMsg = ex.Message;
+
+                    Log($"[Error] {t}: {ex.Message}");
+
+                    PushToast(ToastKind.Error, shortLabel, ex.Message);
+
+                    fail++;
+
+                }
+
+            }
+
+        }
+
+        catch (OperationCanceledException)
+
+        {
+
+            canceled = true;
+
+            Log("[已取消] 安装任务已中止。");
+
+        }
+
+        finally
+
+        {
+
+            EndBusyTask(taskId);
+
+            _busyOpGate.Release();
+
+        }
+
+
+
+        if (CurrentSession is not null && installedIds.Count > 0)
+
+            ModInstanceService.UpdateActiveEnabledDelta(CurrentSession.GameRootDir, CurrentSession.WorkshopAppId, installedIds, null);
+
+
+
+        await RefreshWorkspaceAsync();
+
+        if (canceled)
+
+        {
+
+            var summary = ok > 0
+
+                ? Loc.Instance.T($"已取消（已完成 {ok} 个）", $"Canceled ({ok} completed)")
+
+                : Loc.Instance.T("已取消", "Canceled");
+
+            PushToast(ToastKind.Warning, Loc.Instance.T("安装已取消", "Install Canceled"), summary);
+
+            return (false, summary);
+
+        }
+
+
+
+        if (ok > 0) PushToast(ToastKind.Success, Loc.Instance.T("安装完成", "Installed"), $"{ok} OK" + (fail > 0 ? $", {fail} failed" : ""));
+
+        return (fail == 0, ok == 1 && fail == 0 ? lastMsg : $"{ok} OK, {fail} failed");
+
+    }
+
 
 
     private static string ResolveUnrealNexusUrl(GameSession s) => UnrealPaksDetector.ResolveNexusUrl(s);
 
-        IReadOnlyList<InstalledModRow> IModWorkspaceHost.InstalledMods => Mods;
-    IReadOnlyList<CachedModRow> IModWorkspaceHost.CachedMods => CachedMods;
-    void IModWorkspaceHost.OpenModFolder(string? path) => OpenFolder(path);
-    void IModWorkspaceHost.Notify(ToastKind kind, string title, string message) => PushToast(kind, title, message);
-
-    public void OpenCollectionInManager(string collectionId)
-    {
-        var lang = UiSettings.Load().SteamLanguageParam;
-        var fallbackUrl = string.Format(AppConstants.WorkshopItemUrlFormat, collectionId, lang);
-        if (_downloadWindow is { IsLoaded: true })
-        {
-            _downloadWindow.Activate();
-            _downloadWindow.OpenCollection(collectionId);
-            return;
-        }
-        _downloadWindow = new DownloadModWindow(this, fallbackUrl) { Owner = Application.Current.MainWindow };
-        _downloadWindow.Closed += (_, _) => _downloadWindow = null;
-        _downloadWindow.Show();
-        _downloadWindow.OpenCollection(collectionId);
-    }
-
-    private void OpenDownloadWindow(string? initialUrl)
-    {
-        if (!string.IsNullOrWhiteSpace(initialUrl))
-        {
-            var browser = new WebBrowserWindow(this, initialUrl);
-            browser.Show();
-            return;
-        }
-
-        var lang = UiSettings.Load().SteamLanguageParam;
-        string targetUrl;
-        if (CurrentSession?.ThunderstoreCommunity is { Length: > 0 } tsComm)
-            targetUrl = $"https://thunderstore.io/c/{tsComm}/";
-        else if (CurrentSession?.IsUnreal == true)
-            targetUrl = ResolveUnrealNexusUrl(CurrentSession);
-        else if (CurrentSession?.IsStardew == true)
-            targetUrl = "https://www.nexusmods.com/games/stardewvalley/mods";
-        else if (CurrentSession is not null && CurrentSession.UsesSteamWorkshop && CurrentSession.WorkshopAppId != "0")
-            targetUrl = string.Format(AppConstants.WorkshopAppUrlFormat, CurrentSession.WorkshopAppId, lang);
-        else
-            targetUrl = string.Format(AppConstants.WorkshopRootUrlFormat, lang);
-
-        if (_downloadWindow is { IsLoaded: true }) { if (_downloadWindow.WindowState == WindowState.Minimized) _downloadWindow.WindowState = WindowState.Normal; _downloadWindow.Activate(); return; }
-        _downloadWindow = new DownloadModWindow(this, targetUrl);
-        _downloadWindow.Closed += (_, _) => _downloadWindow = null;
-        _downloadWindow.Show();
-    }
-
-        private async Task TranslateSelectedModAsync()
-    {
-        var mod = SelectedMod;
-        if (mod is null) return;
-        if (!string.IsNullOrWhiteSpace(mod.TranslatedDescription)) { mod.ShowTranslated = !mod.ShowTranslated; return; }
-        var (taskId, ct) = BeginBusyTask(Loc.Instance.T($"正在翻译：{mod.Title}", $"Translating: {mod.Title}"), cancellable: true, indeterminate: true);
-        try
-        {
-            mod.TranslatedDescription = await TextTranslatorService.TranslateAsync(mod.OriginalDescription, UiSettings.Load().TranslateTargetCode, ct);
-            mod.ShowTranslated = true;
-        }
-        catch (OperationCanceledException)
-        {
-            Log($"[已取消] 翻译已中止: {mod.Title}");
-        }
-        catch (Exception ex) { PushToast(ToastKind.Warning, "Translate", ex.Message); }
-        finally { EndBusyTask(taskId); }
-    }
+        IReadOnlyList<InstalledModRow> IModWorkspaceHost.InstalledMods => Mods;
+
+    IReadOnlyList<CachedModRow> IModWorkspaceHost.CachedMods => CachedMods;
+
+    void IModWorkspaceHost.OpenModFolder(string? path) => OpenFolder(path);
+
+    void IModWorkspaceHost.Notify(ToastKind kind, string title, string message) => PushToast(kind, title, message);
+
+
+
+    public void OpenCollectionInManager(string collectionId)
+
+    {
+
+        var lang = UiSettings.Load().SteamLanguageParam;
+
+        var fallbackUrl = string.Format(AppConstants.WorkshopItemUrlFormat, collectionId, lang);
+
+        if (_downloadWindow is { IsLoaded: true })
+
+        {
+
+            _downloadWindow.Activate();
+
+            _downloadWindow.OpenCollection(collectionId);
+
+            return;
+
+        }
+
+        _downloadWindow = new DownloadModWindow(this, fallbackUrl) { Owner = Application.Current.MainWindow };
+
+        _downloadWindow.Closed += (_, _) => _downloadWindow = null;
+
+        _downloadWindow.Show();
+
+        _downloadWindow.OpenCollection(collectionId);
+
+    }
+
+
+
+    private void OpenDownloadWindow(string? initialUrl)
+
+    {
+
+        if (!string.IsNullOrWhiteSpace(initialUrl))
+
+        {
+
+            var browser = new WebBrowserWindow(this, initialUrl);
+
+            browser.Show();
+
+            return;
+
+        }
+
+
+
+        var lang = UiSettings.Load().SteamLanguageParam;
+
+        string targetUrl;
+
+        if (CurrentSession?.ThunderstoreCommunity is { Length: > 0 } tsComm)
+
+            targetUrl = $"https://thunderstore.io/c/{tsComm}/";
+
+        else if (CurrentSession?.IsUnreal == true)
+
+            targetUrl = ResolveUnrealNexusUrl(CurrentSession);
+
+        else if (CurrentSession?.IsStardew == true)
+
+            targetUrl = "https://www.nexusmods.com/games/stardewvalley/mods";
+
+        else if (CurrentSession is not null && CurrentSession.UsesSteamWorkshop && CurrentSession.WorkshopAppId != "0")
+
+            targetUrl = string.Format(AppConstants.WorkshopAppUrlFormat, CurrentSession.WorkshopAppId, lang);
+
+        else
+
+            targetUrl = string.Format(AppConstants.WorkshopRootUrlFormat, lang);
+
+
+
+        if (_downloadWindow is { IsLoaded: true }) { if (_downloadWindow.WindowState == WindowState.Minimized) _downloadWindow.WindowState = WindowState.Normal; _downloadWindow.Activate(); return; }
+
+        _downloadWindow = new DownloadModWindow(this, targetUrl);
+
+        _downloadWindow.Closed += (_, _) => _downloadWindow = null;
+
+        _downloadWindow.Show();
+
+    }
+
+
+
+        private async Task TranslateSelectedModAsync()
+
+    {
+
+        var mod = SelectedMod;
+
+        if (mod is null) return;
+
+        if (!string.IsNullOrWhiteSpace(mod.TranslatedDescription)) { mod.ShowTranslated = !mod.ShowTranslated; return; }
+
+        var (taskId, ct) = BeginBusyTask(Loc.Instance.T($"正在翻译：{mod.Title}", $"Translating: {mod.Title}"), cancellable: true, indeterminate: true);
+
+        try
+
+        {
+
+            mod.TranslatedDescription = await TextTranslatorService.TranslateAsync(mod.OriginalDescription, UiSettings.Load().TranslateTargetCode, ct);
+
+            mod.ShowTranslated = true;
+
+        }
+
+        catch (OperationCanceledException)
+
+        {
+
+            Log($"[已取消] 翻译已中止: {mod.Title}");
+
+        }
+
+        catch (Exception ex) { PushToast(ToastKind.Warning, "Translate", ex.Message); }
+
+        finally { EndBusyTask(taskId); }
+
+    }
+
 
 
     private void ShowFullDescription()
@@ -1206,6 +1604,48 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         OnPropertyChanged(nameof(EmptyClearFilterLabel));
         OnPropertyChanged(nameof(CancelTaskButtonText));
         foreach (var m in Mods) m.RefreshLocalizedText();
+
+        if (CurrentSession is { } sess) RebuildInstancesView(sess);
+
+        OnPropertyChanged(nameof(HeaderEmulatorShort));
+
+        _ = HydrateMissingLanguageMetaAsync(s.SteamLanguageParam);
+    }
+
+    private async Task HydrateMissingLanguageMetaAsync(string steamLang)
+    {
+        var sessionAtStart = CurrentSession;
+        if (sessionAtStart is null || Mods.Count == 0) return;
+
+        var cachedMeta = WorkshopMetaCacheService.GetSnapshot();
+        var missing = Mods.Where(m => m.IsWorkshopId &&
+            (!cachedMeta.TryGetValue(m.ModId, out var cm) ||
+             cm.LocalizedTitles is null ||
+             !cm.LocalizedTitles.ContainsKey(steamLang))).ToList();
+        if (missing.Count == 0) return;
+
+        try
+        {
+            var map = await SteamWorkshopClient.FetchRichBatchAsync(
+                missing.Select(m => m.ModId),
+                WorkshopMetaCacheService.UpsertRange,
+                steamLanguage: steamLang);
+
+            if (CurrentSession != sessionAtStart) return;
+            var mergedSnapshot = WorkshopMetaCacheService.GetSnapshot();
+
+            foreach (var row in missing)
+            {
+                if (mergedSnapshot.TryGetValue(row.ModId, out var merged))
+                    row.ApplyWorkshopMeta(merged);
+                else if (map.TryGetValue(row.ModId, out var meta))
+                    row.ApplyWorkshopMeta(meta);
+            }
+
+            UpdateAvailableCount = Mods.Count(m => m.HasUpdate);
+            RebuildInstancesView(sessionAtStart);
+        }
+        catch { }
     }
 
     private void AutoSaveSettings()
@@ -1323,7 +1763,7 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
             for (int i = 0; i < 40 && toast.IsHovered; i++)
                 await Task.Delay(300);
 
-            var disp = Application.Current?.Dispatcher; if (disp is not null && !disp.HasShutdownStarted) disp.BeginInvoke(() => Toasts.Remove(toast));
+            var disp = Application.Current?.Dispatcher; if (disp is not null && !disp.HasShutdownStarted) _ = disp.BeginInvoke(() => Toasts.Remove(toast));
         }
         catch { }
     }
@@ -1445,80 +1885,154 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         }
     }
 
-        public async Task<bool> SwitchToInstanceAsync(InstanceCardRow target, bool launchAfter)
-    {
-        if (CurrentSession is null) return false;
-        var session = CurrentSession;
-
-        if (target.IsActive)
-        {
-            if (launchAfter) LaunchGame();
-            return true;
-        }
-
-        try { ModManagerService.EnsureGameNotRunning(session, ForceWhenRunning, new Progress<string>(Log)); }
-        catch (Exception ex) { PushToast(ToastKind.Error, target.Name, ex.Message); return false; }
-
-        if (!await _busyOpGate.WaitAsync(0)) return false;
-
-        var targetSet = target.Profile.EnabledModIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var currentMods = ModManagerService.GetInstalledMods(session);
-        var toDisable = currentMods.Where(m => m.IsEnabled && !targetSet.Contains(m.ModId)).ToList();
-        var toEnable = currentMods.Where(m => !m.IsEnabled && targetSet.Contains(m.ModId)).ToList();
-        int totalOps = toDisable.Count + toEnable.Count;
-
-        var (taskId, _) = BeginBusyTask(
-            Loc.Instance.T($"正在切换实例：{target.Name}", $"Switching to: {target.Name}"),
-            cancellable: false,
-            indeterminate: totalOps == 0);
-
-        var progress = new Progress<string>(Log);
-        try
-        {
-            await Task.Run(() =>
-            {
-                int done = 0;
-                foreach (var m in toDisable)
-                {
-                    done++;
-                    Application.Current?.Dispatcher.Invoke(() =>
-                        UpdateBusyProgress(done, totalOps, Loc.Instance.T($"禁用：{m.Title}", $"Disabling: {m.Title}")));
-                    ModManagerService.SetModEnabled(session, m.ModId, false, ForceWhenRunning, progress);
-                }
-
-                foreach (var m in toEnable)
-                {
-                    done++;
-                    Application.Current?.Dispatcher.Invoke(() =>
-                        UpdateBusyProgress(done, totalOps, Loc.Instance.T($"启用：{m.Title}", $"Enabling: {m.Title}")));
-                    ModManagerService.SetModEnabled(session, m.ModId, true, ForceWhenRunning, progress);
-                }
-            });
-
-            ModInstanceService.SetActiveInstanceId(session.GameRootDir, session.WorkshopAppId, target.Id);
-        }
-        catch (Exception ex)
-        {
-            PushToast(ToastKind.Error, target.Name, ex.Message);
-            await RefreshWorkspaceAsync();
-            return false;
-        }
-        finally
-        {
-            EndBusyTask(taskId);
-            _busyOpGate.Release();
-        }
-
-        await RefreshWorkspaceAsync();
-        var msg = Loc.Instance.T(
-            $"已切换至「{target.Name}」（启用 {toEnable.Count}，停用 {toDisable.Count}）",
-            $"Activated '{target.Name}' (+{toEnable.Count}, -{toDisable.Count})");
-        PushToast(ToastKind.Success, Loc.Instance.InstTitle, msg);
-        Log($"[实例] {msg}");
-
-        if (launchAfter) LaunchGame();
-        return true;
-    }
+        public async Task<bool> SwitchToInstanceAsync(InstanceCardRow target, bool launchAfter)
+
+    {
+
+        if (CurrentSession is null) return false;
+
+        var session = CurrentSession;
+
+
+
+        if (target.IsActive)
+
+        {
+
+            if (launchAfter) LaunchGame();
+
+            return true;
+
+        }
+
+
+
+        try { ModManagerService.EnsureGameNotRunning(session, ForceWhenRunning, new Progress<string>(Log)); }
+
+        catch (Exception ex) { PushToast(ToastKind.Error, target.Name, ex.Message); return false; }
+
+
+
+        if (!await _busyOpGate.WaitAsync(0)) return false;
+
+
+
+        var targetSet = target.Profile.EnabledModIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var currentMods = ModManagerService.GetInstalledMods(session);
+
+        var toDisable = currentMods.Where(m => m.IsEnabled && !targetSet.Contains(m.ModId)).ToList();
+
+        var toEnable = currentMods.Where(m => !m.IsEnabled && targetSet.Contains(m.ModId)).ToList();
+
+        int totalOps = toDisable.Count + toEnable.Count;
+
+
+
+        var (taskId, _) = BeginBusyTask(
+
+            Loc.Instance.T($"正在切换实例：{target.Name}", $"Switching to: {target.Name}"),
+
+            cancellable: false,
+
+            indeterminate: totalOps == 0);
+
+
+
+        var progress = new Progress<string>(Log);
+
+        try
+
+        {
+
+            await Task.Run(() =>
+
+            {
+
+                int done = 0;
+
+                foreach (var m in toDisable)
+
+                {
+
+                    done++;
+
+                    Application.Current?.Dispatcher.Invoke(() =>
+
+                        UpdateBusyProgress(done, totalOps, Loc.Instance.T($"禁用：{m.Title}", $"Disabling: {m.Title}")));
+
+                    ModManagerService.SetModEnabled(session, m.ModId, false, ForceWhenRunning, progress);
+
+                }
+
+
+
+                foreach (var m in toEnable)
+
+                {
+
+                    done++;
+
+                    Application.Current?.Dispatcher.Invoke(() =>
+
+                        UpdateBusyProgress(done, totalOps, Loc.Instance.T($"启用：{m.Title}", $"Enabling: {m.Title}")));
+
+                    ModManagerService.SetModEnabled(session, m.ModId, true, ForceWhenRunning, progress);
+
+                }
+
+            });
+
+
+
+            ModInstanceService.SetActiveInstanceId(session.GameRootDir, session.WorkshopAppId, target.Id);
+
+        }
+
+        catch (Exception ex)
+
+        {
+
+            PushToast(ToastKind.Error, target.Name, ex.Message);
+
+            await RefreshWorkspaceAsync();
+
+            return false;
+
+        }
+
+        finally
+
+        {
+
+            EndBusyTask(taskId);
+
+            _busyOpGate.Release();
+
+        }
+
+
+
+        await RefreshWorkspaceAsync();
+
+        var msg = Loc.Instance.T(
+
+            $"已切换至「{target.Name}」（启用 {toEnable.Count}，停用 {toDisable.Count}）",
+
+            $"Activated '{target.Name}' (+{toEnable.Count}, -{toDisable.Count})");
+
+        PushToast(ToastKind.Success, Loc.Instance.InstTitle, msg);
+
+        Log($"[实例] {msg}");
+
+
+
+        if (launchAfter) LaunchGame();
+
+        return true;
+
+    }
+
 
 
     private async Task OpenSelectedInstanceInModsAsync()

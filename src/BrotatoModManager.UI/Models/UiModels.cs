@@ -36,10 +36,12 @@ public sealed class InstalledModRow : ObservableObject
     private long _subscriptions;
     private List<string> _tags = new();
     private List<string> _missingDependencies = new();
+    private RichWorkshopMetadata? _lastMeta;
+    private string _localizedTitle = "";
 
     public required InstalledModInfo Info { get; init; }
     public string ModId => Info.ModId;
-    public string Title => Info.Title;
+    public string Title => !string.IsNullOrWhiteSpace(_localizedTitle) ? _localizedTitle : Info.Title;
     public string Author => !string.IsNullOrWhiteSpace(Info.Manifest?.Namespace) ? Info.Manifest!.Namespace : Loc.Instance.T("未知", "Unknown");
     public string PrimaryFilename => string.IsNullOrEmpty(Info.PrimaryFilename) ? "(none)" : Info.PrimaryFilename;
     public long SizeBytes => Info.ActualSize > 0 ? Info.ActualSize : Info.RecordedSize;
@@ -188,33 +190,47 @@ public sealed class InstalledModRow : ObservableObject
         }
     }
 
-    public void RefreshLocalizedText()
-    {
-        OnPropertyChanged(nameof(Author));
-        OnPropertyChanged(nameof(SyncIssueTooltip));
-        OnPropertyChanged(nameof(GameCompatSummary));
-        OnPropertyChanged(nameof(DependenciesSummary));
-        OnPropertyChanged(nameof(DisplayDescription));
-        OnPropertyChanged(nameof(ShortSummary));
-        OnPropertyChanged(nameof(TranslateButtonText));
-        OnPropertyChanged(nameof(SubscriptionsText));
-        OnPropertyChanged(nameof(MissingDepsWarning));
-    }
-
-    public void ApplyWorkshopMeta(RichWorkshopMetadata meta)
-    {
-        _workshopDescription = TextTranslatorService.CleanSteamBbCode(meta.Description);
-        Subscriptions = meta.Subscriptions;
-        Tags = meta.Tags ?? new List<string>();
-        RemoteTimeCreated = meta.TimeCreated;
-        RemoteTimeUpdated = meta.TimeUpdated;
-        if (meta.TimeUpdated > 0 && Info.TimeUpdated > 0 && meta.TimeUpdated > Info.TimeUpdated)
-            HasUpdate = true;
-
-        OnPropertyChanged(nameof(OriginalDescription));
-        OnPropertyChanged(nameof(DisplayDescription));
-        OnPropertyChanged(nameof(HasRealDescription));
-        OnPropertyChanged(nameof(ShortSummary));
+        public void RefreshLocalizedText()
+    {
+        if (_lastMeta is not null)
+        {
+            var lang = UiSettings.Load().SteamLanguageParam;
+            _localizedTitle = _lastMeta.GetTitle(lang);
+            _workshopDescription = TextTranslatorService.CleanSteamBbCode(_lastMeta.GetDescription(lang));
+        }
+
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(Author));
+        OnPropertyChanged(nameof(SyncIssueTooltip));
+        OnPropertyChanged(nameof(GameCompatSummary));
+        OnPropertyChanged(nameof(DependenciesSummary));
+        OnPropertyChanged(nameof(OriginalDescription));
+        OnPropertyChanged(nameof(DisplayDescription));
+        OnPropertyChanged(nameof(HasRealDescription));
+        OnPropertyChanged(nameof(ShortSummary));
+        OnPropertyChanged(nameof(TranslateButtonText));
+        OnPropertyChanged(nameof(SubscriptionsText));
+        OnPropertyChanged(nameof(MissingDepsWarning));
+    }
+
+    public void ApplyWorkshopMeta(RichWorkshopMetadata meta)
+    {
+        _lastMeta = meta;
+        var lang = UiSettings.Load().SteamLanguageParam;
+        _localizedTitle = meta.GetTitle(lang);
+        _workshopDescription = TextTranslatorService.CleanSteamBbCode(meta.GetDescription(lang));
+        Subscriptions = meta.Subscriptions;
+        Tags = meta.Tags ?? new List<string>();
+        RemoteTimeCreated = meta.TimeCreated;
+        RemoteTimeUpdated = meta.TimeUpdated;
+        if (meta.TimeUpdated > 0 && Info.TimeUpdated > 0 && meta.TimeUpdated > Info.TimeUpdated)
+            HasUpdate = true;
+
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(OriginalDescription));
+        OnPropertyChanged(nameof(DisplayDescription));
+        OnPropertyChanged(nameof(HasRealDescription));
+        OnPropertyChanged(nameof(ShortSummary));
     }
 
     public void EvaluateDependencies(HashSet<string> installedIds)
