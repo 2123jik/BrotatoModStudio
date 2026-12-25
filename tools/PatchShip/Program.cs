@@ -38,7 +38,7 @@ static int Run(string[] args)
     };
 
     var patchText = ExtractPatch(raw);
-    var tmpPatch = Path.Combine(Path.GetTempPath(), $"gp_{Guid.NewGuid():N}.patch");
+    var tmpPatch = Path.Combine(Path.GetTempPath(), $"pship_{Guid.NewGuid():N}.patch");
 
     try
     {
@@ -315,18 +315,18 @@ static Options ParseArgs(string[] args)
 static void PrintHelp()
 {
     Console.WriteLine("""
-        PatchShip (gp) - 读取 diff -> 应用 -> 编译 -> 精确提交 -> PR + Copilot Code Review
+        PatchShip (pship) - 读取 diff -> 应用 -> 编译 -> 精确提交 -> PR + Copilot Code Review
 
         用法:
-          gp                         从剪贴板读取 patch，应用、编译 Debug 并提交（提示输入 message）
-          gp -m "fix: ..."           指定 commit message 直接提交
-          gp -m "fix: ..." --pr      若在 main/master 自动建 patch/* 分支，提交并推送 + 创建/更新 PR 请求 @copilot 评审
-          gp -b fix/bbcode --pr      指定分支名
-          gp -f fix.patch            从文件读取（传 - 则从 stdin 读取）
-          gp --dry-run               仅检查能否干净合入，不改文件
-          gp --no-build              跳过 dotnet build
-          gp --no-commit             只应用和编译，不提交
-          gp -c Release              编译 Release 配置
+          pship                         从剪贴板读取 patch，应用、编译 Debug 并提交（提示输入 message）
+          pship -m "fix: ..."           指定 commit message 直接提交
+          pship -m "fix: ..." --pr      若在 main/master 自动建 patch/* 分支，提交并推送 + 创建/更新 PR 请求 @copilot 评审
+          pship -b fix/bbcode --pr      指定分支名
+          pship -f fix.patch            从文件读取（传 - 则从 stdin 读取）
+          pship --dry-run               仅检查能否干净合入，不改文件
+          pship --no-build              跳过 dotnet build
+          pship --no-commit             只应用和编译，不提交
+          pship -c Release              编译 Release 配置
         """);
 }
 

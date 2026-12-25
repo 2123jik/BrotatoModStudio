@@ -6,7 +6,7 @@
         <ImplicitUsings>enable</ImplicitUsings>
         <AssemblyName>PatchShip</AssemblyName>
         <PackAsTool>true</PackAsTool>
-        <ToolCommandName>gp</ToolCommandName>
+        <ToolCommandName>pship</ToolCommandName>
         <PackageId>PatchShip</PackageId>
         <Version>1.0.0</Version>
     </PropertyGroup>
