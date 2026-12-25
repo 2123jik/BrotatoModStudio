@@ -1,3 +1,4 @@
+using WorkshopStudio.Core.Infrastructure;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json.Nodes;
@@ -15,9 +16,11 @@ public sealed record WorkshopItemMetadata(
     long TimeUpdated,
     string? ConsumerAppId);
 
+public sealed record CachedModInfo(string ModId, string FolderPath, long SizeBytes);
+
 public static partial class WorkshopDownloader
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(5) };
+    private static HttpClient Http => SharedHttp.Download;
     private const string SteamCmdDownloadUrl = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip";
 
     [GeneratedRegex(@"steamcommunity\.com/sharedfiles/filedetails/\?id=(\d+)", RegexOptions.IgnoreCase)]
@@ -31,6 +34,54 @@ public static partial class WorkshopDownloader
         if (m.Success) { modId = m.Groups[1].Value; return true; }
         modId = "";
         return false;
+    }
+
+    public static string? FindCachedSteamCmdFolder(string appId, string modId)
+    {
+        var steamCmdExe = GetSteamCmdExePathIfPresent();
+        if (steamCmdExe is null) return null;
+
+        var dlFolder = Path.Combine(
+            Path.GetDirectoryName(steamCmdExe)!, "steamapps", "workshop", "content", appId, modId);
+        if (Directory.Exists(dlFolder) && Directory.EnumerateFileSystemEntries(dlFolder).Any())
+            return dlFolder;
+
+        return null;
+    }
+
+    public static List<CachedModInfo> ListCachedMods(string appId)
+    {
+        var result = new List<CachedModInfo>();
+        var steamCmdExe = GetSteamCmdExePathIfPresent();
+        if (steamCmdExe is null) return result;
+
+        var baseDir = Path.Combine(
+            Path.GetDirectoryName(steamCmdExe)!, "steamapps", "workshop", "content", appId);
+        if (!Directory.Exists(baseDir)) return result;
+
+        foreach (var dir in Directory.GetDirectories(baseDir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+        {
+            long size = 0;
+            try
+            {
+                size = Directory.GetFiles(dir, "*", SearchOption.AllDirectories)
+                    .Sum(f => new FileInfo(f).Length);
+            }
+            catch { }
+            result.Add(new CachedModInfo(Path.GetFileName(dir), dir, size));
+        }
+
+        return result;
+    }
+
+    public static (string ContentPath, bool IsDirectory) UnwrapDownloadedFolder(string dlFolder)
+    {
+        var topFiles = Directory.GetFiles(dlFolder);
+        var topDirs = Directory.GetDirectories(dlFolder);
+        if (topDirs.Length == 0 && topFiles.Length == 1 && topFiles[0].EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            return (topFiles[0], false);
+
+        return (dlFolder, true);
     }
 
     public static async Task<WorkshopItemMetadata?> FetchMetadataAsync(string modId)
@@ -67,7 +118,9 @@ public static partial class WorkshopDownloader
     public static async Task<(string ContentPath, bool IsDirectory, bool IsTemp)> DownloadModAsync(
         string appId, string modId, WorkshopItemMetadata? meta)
     {
-        // 1. 旧式 UGC 直链下载
+        if (meta is null)
+            Console.WriteLine($"[提示] 未获取到工坊元数据 ({modId})，该物品可能已被隐藏/移除或网络受限，将继续尝试缓存/SteamCMD...");
+
         if (!string.IsNullOrWhiteSpace(meta?.DirectFileUrl))
         {
             var stagingDir = Path.Combine(Path.GetTempPath(), $"bmod_dl_{modId}_{Guid.NewGuid():N}");
@@ -84,7 +137,6 @@ public static partial class WorkshopDownloader
             return (destPath, false, true);
         }
 
-        // 2. SteamCMD 匿名下载
         var steamCmdExe = await EnsureSteamCmdAsync();
         Console.WriteLine($"正在调用 SteamCMD 匿名下载 (AppID: {appId}, ModID: {modId})...");
 
@@ -103,30 +155,33 @@ public static partial class WorkshopDownloader
         if (!Directory.Exists(dlFolder) || !Directory.EnumerateFileSystemEntries(dlFolder).Any())
         {
             throw new InvalidOperationException(
-                $"SteamCMD 下载失败（退出码 {proc.ExitCode}）。可能原因：网络超时，或该游戏禁止匿名下载工坊内容。");
+                $"SteamCMD 下载失败（退出码 {proc.ExitCode}）。可能原因：网络超时、工坊物品已被移除/隐藏，或该游戏禁止匿名下载。");
         }
 
-        // 如果下载目录里只有一个单独的 .zip（例如土豆兄弟），直接返回该 .zip 文件；否则返回整个目录（如环世界/僵尸毁灭工程等）
-        var topFiles = Directory.GetFiles(dlFolder);
-        var topDirs = Directory.GetDirectories(dlFolder);
-        if (topDirs.Length == 0 && topFiles.Length == 1 && topFiles[0].EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-        {
-            return (topFiles[0], false, false);
-        }
+        if (proc.ExitCode != 0)
+            Console.WriteLine($"[提示] SteamCMD 退出码为 {proc.ExitCode}，但本地缓存中已找到 Mod {modId}，将继续安装。");
 
-        return (dlFolder, true, false);
+        var (path, isDir) = UnwrapDownloadedFolder(dlFolder);
+        return (path, isDir, false);
     }
 
-    private static async Task<string> EnsureSteamCmdAsync()
+    private static string? GetSteamCmdExePathIfPresent()
     {
         var cfg = GamePaths.LoadConfig();
         if (!string.IsNullOrWhiteSpace(cfg.SteamCmdPath) && File.Exists(cfg.SteamCmdPath))
             return cfg.SteamCmdPath;
 
+        return File.Exists(StudioPaths.SteamCmdDefaultExe) ? StudioPaths.SteamCmdDefaultExe : null;
+    }
+
+    private static async Task<string> EnsureSteamCmdAsync()
+    {
+        var existing = GetSteamCmdExePathIfPresent();
+        if (existing is not null) return existing;
+
         var defaultDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrotatoModCli", "steamcmd");
         var defaultExe = Path.Combine(defaultDir, "steamcmd.exe");
-        if (File.Exists(defaultExe)) return defaultExe;
 
         Console.WriteLine($"未检测到 SteamCMD，正在下载至: {defaultDir}");
         Directory.CreateDirectory(defaultDir);

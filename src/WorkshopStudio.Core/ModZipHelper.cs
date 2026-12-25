@@ -26,6 +26,12 @@ public static class ModZipHelper
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    private static readonly JsonDocumentOptions ParseOptions = new()
+    {
+        AllowTrailingCommas = true,
+        CommentHandling = JsonCommentHandling.Skip
+    };
+
     /// <summary>
     /// 标准化 Mod 压缩包：确保顶层包含 mods-unpacked/<Namespace-Name>/manifest.json
     /// 支持输入：标准 zip、GitHub 源码 zip（多套一层目录）、或本地文件夹
@@ -58,9 +64,7 @@ public static class ModZipHelper
             e.Name.Equals("manifest.json", StringComparison.OrdinalIgnoreCase));
 
         if (stdManifest is not null)
-        {
             return (zipPath, ReadManifest(stdManifest), false);
-        }
 
         // 2. GitHub 下载常见结构: Repo-main/mods-unpacked/<ModDir>/manifest.json
         var nestedManifest = entries.FirstOrDefault(e =>
@@ -71,7 +75,7 @@ public static class ModZipHelper
         {
             var norm = NormalizeEntryPath(nestedManifest.FullName);
             var idx = norm.IndexOf("/mods-unpacked/", StringComparison.OrdinalIgnoreCase);
-            var stripPrefix = norm[..(idx + 1)]; // 包含末尾 '/'
+            var stripPrefix = norm[..(idx + 1)];
             var manifest = ReadManifest(nestedManifest);
             var repacked = RepackZip(archive, stripPrefix, addPrefix: "");
             return (repacked, manifest, true);
@@ -87,22 +91,29 @@ public static class ModZipHelper
             var norm = NormalizeEntryPath(rootManifest.FullName);
             var slashCount = norm.Count(c => c == '/');
 
+            string stripPrefix = "";
             string addPrefix;
             if (slashCount == 0)
             {
                 var folderName = manifest?.FullId ?? Path.GetFileNameWithoutExtension(zipPath);
                 addPrefix = $"mods-unpacked/{folderName}/";
             }
-            else
+            else if (slashCount == 1)
             {
                 addPrefix = "mods-unpacked/";
             }
+            else
+            {
+                // Strip extra outer wrapper folders so result is mods-unpacked/<ModDir>/manifest.json
+                var keepFrom = norm.LastIndexOf('/', norm.Length - "manifest.json".Length - 2);
+                stripPrefix = keepFrom >= 0 ? norm[..(keepFrom + 1)] : "";
+                addPrefix = "mods-unpacked/";
+            }
 
-            var repacked = RepackZip(archive, stripPrefix: "", addPrefix);
+            var repacked = RepackZip(archive, stripPrefix, addPrefix);
             return (repacked, manifest, true);
         }
 
-        // 未找到 manifest.json，按原样安装（部分旧/特殊包）
         return (zipPath, null, false);
     }
 
@@ -121,59 +132,126 @@ public static class ModZipHelper
         }
     }
 
-    public static int PatchManifestCompatibility(string zipPath, string? gameVersion, string? modLoaderVersion)
+    /// <summary>
+    /// 安全修补 manifest.json 兼容版本：
+    /// - 已包含目标版本时默认跳过（除非 force=true）
+    /// - 追加版本号而非清空原有列表
+    /// - 覆盖前自动备份原 zip
+    /// </summary>
+    public static int PatchManifestCompatibility(
+        string zipPath,
+        string? gameVersion,
+        string? modLoaderVersion,
+        bool force = false,
+        string? backupDir = null)
     {
         var tempZip = Path.Combine(Path.GetTempPath(), $"brotato_compat_{Guid.NewGuid():N}.zip");
         int patchedCount = 0;
 
-        using (var src = ZipFile.OpenRead(zipPath))
-        using (var dst = ZipFile.Open(tempZip, ZipArchiveMode.Create))
+        try
         {
-            foreach (var entry in src.Entries)
+            using (var src = ZipFile.OpenRead(zipPath))
+            using (var dst = ZipFile.Open(tempZip, ZipArchiveMode.Create))
             {
-                if (string.IsNullOrEmpty(entry.Name)) continue;
-                var newEntry = dst.CreateEntry(entry.FullName, CompressionLevel.Optimal);
-
-                if (entry.Name.Equals("manifest.json", StringComparison.OrdinalIgnoreCase))
+                foreach (var entry in src.Entries)
                 {
-                    using var sr = new StreamReader(entry.Open(), Encoding.UTF8);
-                    var node = JsonNode.Parse(sr.ReadToEnd())?.AsObject();
-                    if (node is not null)
+                    if (string.IsNullOrEmpty(entry.Name)) continue;
+                    var normalizedName = NormalizeEntryPath(entry.FullName);
+                    var newEntry = dst.CreateEntry(normalizedName, CompressionLevel.Optimal);
+
+                    if (entry.Name.Equals("manifest.json", StringComparison.OrdinalIgnoreCase))
                     {
-                        var godotNode = node["extra"]?["godot"] as JsonObject ?? node;
-                        if (!string.IsNullOrWhiteSpace(gameVersion))
-                            godotNode["compatible_game_version"] = new JsonArray(JsonValue.Create(gameVersion));
-                        if (!string.IsNullOrWhiteSpace(modLoaderVersion))
-                            godotNode["compatible_mod_loader_version"] = new JsonArray(JsonValue.Create(modLoaderVersion));
+                        string rawText;
+                        using (var sr = new StreamReader(entry.Open(), Encoding.UTF8))
+                            rawText = sr.ReadToEnd();
 
-                        using var sw = new StreamWriter(newEntry.Open(), new UTF8Encoding(false));
-                        sw.Write(node.ToJsonString(JsonOptions));
-                        patchedCount++;
-                        continue;
+                        JsonObject? node = null;
+                        try
+                        {
+                            node = JsonNode.Parse(rawText, documentOptions: ParseOptions)?.AsObject();
+                        }
+                        catch
+                        {
+                            node = null;
+                        }
+
+                        if (node is not null)
+                        {
+                            var godotNode = node["extra"]?["godot"] as JsonObject ?? node;
+                            bool changed = false;
+
+                            if (!string.IsNullOrWhiteSpace(gameVersion))
+                                changed |= EnsureVersionPresent(godotNode, "compatible_game_version", gameVersion, force);
+
+                            if (!string.IsNullOrWhiteSpace(modLoaderVersion))
+                                changed |= EnsureVersionPresent(godotNode, "compatible_mod_loader_version", modLoaderVersion, force);
+
+                            if (changed)
+                            {
+                                using var sw = new StreamWriter(newEntry.Open(), new UTF8Encoding(false));
+                                sw.Write(node.ToJsonString(JsonOptions));
+                                patchedCount++;
+                                continue;
+                            }
+                        }
                     }
+
+                    using var sIn = entry.Open();
+                    using var sOut = newEntry.Open();
+                    sIn.CopyTo(sOut);
                 }
-
-                using var sIn = entry.Open();
-                using var sOut = newEntry.Open();
-                sIn.CopyTo(sOut);
             }
-        }
 
-        if (patchedCount > 0)
-        {
-            File.Move(tempZip, zipPath, overwrite: true);
-        }
-        else
-        {
-            File.Delete(tempZip);
-        }
+            if (patchedCount > 0)
+            {
+                if (!string.IsNullOrWhiteSpace(backupDir))
+                {
+                    Directory.CreateDirectory(backupDir);
+                    File.Copy(zipPath, Path.Combine(backupDir, Path.GetFileName(zipPath)), overwrite: true);
+                }
+                File.Move(tempZip, zipPath, overwrite: true);
+            }
+            else if (File.Exists(tempZip))
+            {
+                File.Delete(tempZip);
+            }
 
-        return patchedCount;
+            return patchedCount;
+        }
+        catch
+        {
+            if (File.Exists(tempZip)) File.Delete(tempZip);
+            throw;
+        }
     }
 
-    /// <summary>
-    /// 为本地 Mod 生成确定性的纯数字 ID（落在 1900000000 ~ 1999999999，避免与真实工坊 ID 冲突）
-    /// </summary>
+    private static bool EnsureVersionPresent(JsonObject obj, string key, string version, bool force)
+    {
+        if (obj[key] is JsonArray existing)
+        {
+            var values = existing.Select(x => x?.ToString() ?? "").ToList();
+            if (!force && values.Contains(version, StringComparer.OrdinalIgnoreCase))
+                return false;
+
+            if (force)
+            {
+                obj[key] = new JsonArray(JsonValue.Create(version));
+                return true;
+            }
+
+            existing.Add(JsonValue.Create(version));
+            return true;
+        }
+
+        if (obj.ContainsKey(key) || obj.ContainsKey("compatible_game_version") || obj.ContainsKey("compatible_mod_loader_version"))
+        {
+            obj[key] = new JsonArray(JsonValue.Create(version));
+            return true;
+        }
+
+        return false;
+    }
+
     public static string GenerateDeterministicLocalId(string seed)
     {
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(seed.ToLowerInvariant()));
@@ -216,7 +294,7 @@ public static class ModZipHelper
         try
         {
             using var sr = new StreamReader(entry.Open(), Encoding.UTF8);
-            var json = JsonNode.Parse(sr.ReadToEnd())?.AsObject();
+            var json = JsonNode.Parse(sr.ReadToEnd(), documentOptions: ParseOptions)?.AsObject();
             if (json is null) return null;
 
             var name = json["name"]?.GetValue<string>() ?? "Unknown";

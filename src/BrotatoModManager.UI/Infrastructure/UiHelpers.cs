@@ -1,0 +1,303 @@
+using System.ComponentModel;
+using System.IO;
+using System.Net.Http;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using BrotatoModManager.UI.Services;
+
+namespace BrotatoModManager.UI.Infrastructure;
+
+public abstract class ObservableObject : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler? PropertyChanged;
+    protected void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+
+    protected bool SetProperty<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+        field = value;
+        OnPropertyChanged(propertyName);
+        return true;
+    }
+}
+
+public sealed class RelayCommand : ICommand
+{
+    private readonly Action<object?> _execute;
+    private readonly Predicate<object?>? _canExecute;
+
+    public RelayCommand(Action execute, Func<bool>? canExecute = null)
+        : this(_ => execute(), canExecute is null ? null : _ => canExecute()) { }
+
+    public RelayCommand(Action<object?> execute, Predicate<object?>? canExecute = null)
+    {
+        _execute = execute;
+        _canExecute = canExecute;
+    }
+
+    public event EventHandler? CanExecuteChanged
+    {
+        add => CommandManager.RequerySuggested += value;
+        remove => CommandManager.RequerySuggested -= value;
+    }
+
+    public bool CanExecute(object? parameter) => _canExecute?.Invoke(parameter) ?? true;
+    public void Execute(object? parameter) => _execute(parameter);
+}
+
+public sealed class AsyncRelayCommand : ICommand
+{
+    private readonly Func<object?, Task> _execute;
+    private readonly Predicate<object?>? _canExecute;
+    private bool _isRunning;
+
+    public AsyncRelayCommand(Func<Task> execute, Func<bool>? canExecute = null)
+        : this(_ => execute(), canExecute is null ? null : _ => canExecute()) { }
+
+    public AsyncRelayCommand(Func<object?, Task> execute, Predicate<object?>? canExecute = null)
+        : this(execute, canExecute, false) { }
+
+    private AsyncRelayCommand(Func<object?, Task> execute, Predicate<object?>? canExecute, bool _)
+    {
+        _execute = execute;
+        _canExecute = canExecute;
+    }
+
+    public event EventHandler? CanExecuteChanged
+    {
+        add => CommandManager.RequerySuggested += value;
+        remove => CommandManager.RequerySuggested -= value;
+    }
+
+    public bool CanExecute(object? parameter) => !_isRunning && (_canExecute?.Invoke(parameter) ?? true);
+
+    public async void Execute(object? parameter)
+    {
+        if (!CanExecute(parameter)) return;
+        _isRunning = true;
+        CommandManager.InvalidateRequerySuggested();
+        try { await _execute(parameter); }
+        finally { _isRunning = false; CommandManager.InvalidateRequerySuggested(); }
+    }
+}
+
+public static class ThumbnailCacheService
+{
+    private static HttpClient Http => SharedHttp.Quick;
+
+    private static string CacheDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "BrotatoModCli", "cache", "thumbnails");
+
+    public static ImageSource? TryLoadCached(string modId)
+    {
+        try
+        {
+            var safeId = string.Concat(modId.Where(char.IsLetterOrDigit));
+            if (string.IsNullOrEmpty(safeId)) return null;
+            var localFile = Path.Combine(CacheDir, $"{safeId}.img");
+            if (!File.Exists(localFile) || new FileInfo(localFile).Length == 0) return null;
+            return DecodeFrozen(File.ReadAllBytes(localFile));
+        }
+        catch { return null; }
+    }
+
+    public static async Task<ImageSource?> GetOrDownloadAsync(string modId, string? previewUrl, CancellationToken ct = default)
+    {
+        try
+        {
+            Directory.CreateDirectory(CacheDir);
+            var safeId = string.Concat(modId.Where(char.IsLetterOrDigit));
+            if (string.IsNullOrEmpty(safeId)) return null;
+
+            var localFile = Path.Combine(CacheDir, $"{safeId}.img");
+            if (File.Exists(localFile) && new FileInfo(localFile).Length > 0)
+                return DecodeFrozen(await File.ReadAllBytesAsync(localFile, ct));
+
+            if (string.IsNullOrWhiteSpace(previewUrl)) return null;
+            var bytes = await Http.GetByteArrayAsync(previewUrl, ct);
+            if (bytes.Length == 0) return null;
+
+            await File.WriteAllBytesAsync(localFile, bytes, ct);
+            return DecodeFrozen(bytes);
+        }
+        catch { return null; }
+    }
+
+    private static ImageSource? DecodeFrozen(byte[] bytes)
+    {
+        try
+        {
+            using var ms = new MemoryStream(bytes);
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = 320;
+            bmp.StreamSource = ms;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch { return null; }
+    }
+}
+
+public static class WorkshopMetaCacheService
+{
+    private static readonly object Sync = new();
+    private static Dictionary<string, RichWorkshopMetadata>? _cache;
+
+    private static string CacheFile => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "BrotatoModCli", "cache", "workshop_meta.json");
+
+    public static Dictionary<string, RichWorkshopMetadata> GetSnapshot()
+    {
+        lock (Sync)
+            return new Dictionary<string, RichWorkshopMetadata>(LoadAll(), StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static Dictionary<string, RichWorkshopMetadata> LoadAll()
+    {
+        lock (Sync)
+        {
+            if (_cache is not null) return _cache;
+            if (!File.Exists(CacheFile))
+            {
+                _cache = new Dictionary<string, RichWorkshopMetadata>(StringComparer.OrdinalIgnoreCase);
+                return _cache;
+            }
+            try
+            {
+                var loaded = JsonSerializer.Deserialize<Dictionary<string, RichWorkshopMetadata>>(File.ReadAllText(CacheFile));
+                _cache = loaded is not null
+                    ? new Dictionary<string, RichWorkshopMetadata>(loaded, StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, RichWorkshopMetadata>(StringComparer.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                _cache = new Dictionary<string, RichWorkshopMetadata>(StringComparer.OrdinalIgnoreCase);
+            }
+            return _cache;
+        }
+    }
+
+    public static void UpsertRange(IEnumerable<RichWorkshopMetadata> items)
+    {
+        lock (Sync)
+        {
+            var dict = LoadAll();
+            foreach (var item in items) dict[item.ModId] = item;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(CacheFile)!);
+                var json = JsonSerializer.Serialize(dict, new JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                });
+                File.WriteAllText(CacheFile, json, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+    }
+}
+
+public static partial class TextTranslatorService
+{
+    private static HttpClient Http => SharedHttp.Quick;
+
+    public static string CleanSteamBbCode(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var s = raw.Replace("\r\n", "\n");
+        s = Regex.Replace(s, @"\[img\].*?\[/img\]", "", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        s = Regex.Replace(s, @"\[previewyoutube=[^\]]*\].*?\[/previewyoutube\]", "", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        s = Regex.Replace(s, @"\[url=([^\]]+)\](.*?)\[/url\]", "$2", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        s = Regex.Replace(s, @"\[h[1-6]\]", "\n", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\[/h[1-6]\]", "\n", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\[\*\]", "\n• ", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\[/?(b|i|u|s|strike|code|list|olist|quote|spoiler|table|tr|td|th|noparse|indent|hr|p|center)[^\]]*\]", "", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\n{3,}", "\n\n");
+        return s.Trim();
+    }
+
+    public static async Task<string> TranslateAsync(string text, string targetLang = "zh-CN", CancellationToken ct = default)
+    {
+        var clean = text.Length > 2400 ? text[..2400] + "\n..." : text;
+
+        // 1. 尝试 Google GTX（速度快、长文本一次完成）
+        try
+        {
+            var url = $"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={Uri.EscapeDataString(targetLang)}&dt=t&q={Uri.EscapeDataString(clean)}";
+            using var resp = await Http.GetAsync(url, ct);
+            if (resp.IsSuccessStatusCode)
+            {
+                var root = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct))?.AsArray();
+                if (root?[0] is JsonArray sentences)
+                {
+                    var sb = new StringBuilder();
+                    foreach (var part in sentences)
+                        sb.Append(part?[0]?.ToString());
+                    var res = sb.ToString().Trim();
+                    if (!string.IsNullOrEmpty(res)) return res;
+                }
+            }
+        }
+        catch { }
+
+        // 2. 备用 MyMemory 免费接口（国内直连可用，按 450 字分段）
+        var chunks = SplitChunks(clean, 450);
+        var output = new StringBuilder();
+        foreach (var chunk in chunks)
+        {
+            var url = $"https://api.mymemory.translated.net/get?q={Uri.EscapeDataString(chunk)}&langpair=autodetect|{Uri.EscapeDataString(targetLang)}";
+            using var resp = await Http.GetAsync(url, ct);
+            resp.EnsureSuccessStatusCode();
+            var json = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct));
+            var translated = json?["responseData"]?["translatedText"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(translated))
+                output.AppendLine(translated.Trim());
+        }
+
+        var final = output.ToString().Trim();
+        if (string.IsNullOrEmpty(final)) throw new Exception("翻译接口暂不可用，请检查网络。");
+        return final;
+    }
+
+    private static List<string> SplitChunks(string text, int maxLen)
+    {
+        var list = new List<string>();
+        var lines = text.Split('\n');
+        var cur = new StringBuilder();
+        foreach (var line in lines)
+        {
+            if (cur.Length + line.Length + 1 > maxLen && cur.Length > 0)
+            {
+                list.Add(cur.ToString());
+                cur.Clear();
+            }
+            if (line.Length > maxLen)
+            {
+                if (cur.Length > 0) { list.Add(cur.ToString()); cur.Clear(); }
+                for (int i = 0; i < line.Length; i += maxLen)
+                    list.Add(line.Substring(i, Math.Min(maxLen, line.Length - i)));
+            }
+            else
+            {
+                if (cur.Length > 0) cur.Append('\n');
+                cur.Append(line);
+            }
+        }
+        if (cur.Length > 0) list.Add(cur.ToString());
+        return list;
+    }
+}

@@ -1,98 +1,36 @@
-# BrotatoModCli (`bmod`)
+# Workshop Studio (`bmod`) — 学习版创意工坊 Mod 启动器
 
-通用 Steam 创意工坊 Mod 命令行工具（CLI），主要适配 **土豆兄弟 (Brotato)**，也兼容环世界、僵尸毁灭工程、群星等单机重打包游戏。支持从 Steam 创意工坊下载安装 Mod，或安装本地 zip/文件夹；支持 Goldberg `gbe_fork` 模拟器的 `steam_settings/mods.json` 与本地工坊目录双写入。
+专为 **Goldberg (`gbe_fork` / ColdClientLoader) 学习版封装游戏** 打造的桌面 Mod 管理器（针对 **《Brotato / 土豆兄弟》** 做了深度兼容与安全保护）。
 
-## 功能
+你不需要懂任何模拟器配置文件，也不用手动找文件夹，只需要知道**“游戏放哪”**和**“怎么拖进去”**就够了。
 
-| 指令 | 说明 |
-|------|------|
-| `init <游戏目录\|exe>` | 绑定要操作的游戏，自动检测 AppID、模拟器类型与工坊路径 |
-| `info [--game <路径>]` | 检测游戏的 AppID、模拟器类型、工坊目录等信息 |
-| `install <工坊ID\|URL\|本地zip\|本地文件夹>` | 安装 Mod（支持 `--id`、`--appid`、`--game`） |
-| `list [--game <路径>]` | 列出当前游戏已安装的 Mod |
-| `remove <ModID\|名称>` | 卸载 Mod（支持 `--game`） |
-| `fix-compat <ModID\|all>` | 刷入兼容版本号（仅土豆兄弟，支持 `--game-ver`、`--ml-ver`） |
-| `run [--game <路径>]` | 启动游戏 |
+---
 
-## 编译
+## 一、先看这一条：学习版游戏放在哪个文件夹最方便？
 
-```bash
-dotnet build -c Release
-```
+很多 Mod 不生效、存档丢失、软件报没权限，**80% 是游戏放错地方了**。
 
-输出程序集名为 `bmod`（`BrotatoModCli.csproj` 中 `AssemblyName=bmod`）。建议将发布输出目录加入系统 `PATH`，或直接使用 `dotnet run -- bmod ...`。
+### ✅ 最推荐的位置
+放到**非 C 盘的纯英文短路径根目录**，例如：
+* `D:\Games\Brotato`
+* `E:\Game\Brotato.v1.2.0.7`
 
-## 快速开始
+### ❌ 尽量避开的 3 个坑位
+1. **别放 `C:\Program Files` 或 `C:\Program Files (x86)`**：Windows 对这两个目录有严格写入保护，工具改写配置或解压 Mod 很容易没权限。
+2. **别放 `桌面 (Desktop)`、`下载` 或 `OneDrive` 同步文件夹**：一方面路径常带中文用户名，另一方面网盘实时同步会锁定文件，导致启动或打补丁失败。
+3. **别套娃解压**：解压后确认文件夹里直接就能看到游戏程序和 `steam_settings`（不要出现 `D:\Downloads\Brotato\Brotato\Brotato.exe` 套好几层、或者还在压缩包预览里直接运行）。
 
-```bash
-# 1. 绑定游戏（以土豆兄弟为例）
-bmod init "C:\Program Files (x86)\Steam\steamapps\common\Brotato"
+> 💡 **顺便科普**：像《Brotato》的游戏本体和存档是分开的（存档在 `C:\Users\你的用户名\AppData\Roaming\Brotato`），所以游戏文件夹大胆放 `D:\Games\Brotato` 就行，以后游戏更新覆盖本体也不会丢存档。
 
-# 2. 查看检测信息
-bmod info
+---
 
-# 3. 安装工坊 Mod（通过工坊 ID）
-bmod install 123456789
+## 二、30 秒看懂：学习版到底怎么读取 Mod？
 
-# 4. 安装本地 zip / 文件夹
-bmod install "C:\Downloads\SomeMod.zip"
-bmod install "C:\Downloads\SomeModFolder"
+很多人习惯性以为“把 `.zip` 丢进某个 `mods` 文件夹就能玩”，结果进游戏啥也没有。原因在于 **Goldberg 学习版模拟 Steam 创意工坊需要同时对齐 4 件事**：
 
-# 5. 列出已安装 Mod
-bmod list
-
-# 6. 卸载 Mod
-bmod remove 123456789
-
-# 7. 启动游戏
-bmod run
-```
-
-## 配置
-
-首次 `init` 后，配置会保存到：
-
-```
-%APPDATA%\BrotatoModCli\config.json
-```
-
-内容示例：
-
-```json
-{
-  "GameRootPath": "C:\\...\\Brotato",
-  "SteamCmdPath": null
-}
-```
-
-如需指定 SteamCMD 路径，可在 `init` 时传第二个参数，或直接编辑上述配置文件。
-
-## 土豆兄弟兼容性补丁 (`fix-compat`)
-
-土豆兄弟的 Mod 通常包含 `manifest.json`，其中声明了兼容的游戏版本与模加载器版本。若游戏更新后 Mod 显示不兼容，可用：
-
-```bash
-# 刷单个 Mod
-bmod fix-compat 123456789 --game-ver 1.2.0.7 --ml-ver 1.5.0
-
-# 刷全部已安装 Mod
-bmod fix-compat all --game-ver 1.2.0.7
-```
-
-该命令会修改 zip 内 `manifest.json` 的 `extra.godot.compatible_game_version` 与 `compatible_mod_loader_version`，并同步到模拟器 `mods` 目录。
-
-## 依赖与环境
-
-- .NET 8 运行时
-- SteamCMD（未安装时会自动下载到 `%LOCALAPPDATA%\BrotatoModCli\steamcmd`）
-- 网络：访问 Steam Web API 与创意工坊下载
-
-## 注意事项
-
-- 本工具用于单机离线游戏的 Mod 管理，请遵守 Steam 订户协议与游戏版权规定，仅用于个人学习与备份目的。
-- `install` 对本地文件夹会原样复制；对 zip 会尝试标准化为土豆兄弟的 `mods-unpacked/<Namespace-Name>/manifest.json` 结构。
-- 部分创意工坊物品禁止匿名下载，若 SteamCMD 失败，请尝试手动下载 zip 后用 `install <本地zip>` 安装。
-
-## 许可
-
-本项目为个人工具，未附带特定开源协议。
+```text
+启动必须走加载器（ColdClientLoader / 启动器）
+   ├── 读取配置：steam_settings\mods.json         （告诉游戏有哪些 Mod、文件名和大小）
+   ├── 挂载内容：steam_settings\mods\<ModID>\     （模拟器实际映射出来的工坊目录）
+   ├── 同步副本：steamapps\workshop\content\<AppID>\<ModID>\
+   └── 包内规范：压缩包里必须符合游戏加载器规范（例如 Brotato 要求 mods-unpacked/<作者-名称>/manifest.json）
