@@ -11,6 +11,7 @@ public sealed class Loc : ObservableObject
     public string T(string zh, string en) => _en ? en : zh;
 
     public string NavLogs => T("日志", "Logs");
+    public string NavInstances => T("实例", "Instances");
     public string NavMods => T("Mod", "Mods");
     public string NavSettings => T("设置", "Settings");
 
@@ -100,4 +101,38 @@ public sealed class Loc : ObservableObject
     public string DlRateLimitDesc => T("常见于共享代理节点或未登录高频访问；下方已通过官方 API 获取该 Mod 详情，且仍可直接点击右下角安装。", "Common on shared proxies or unauthenticated traffic. Official API metadata is shown below, and you can still install directly.");
     public string DlRetryWeb => T("重试加载网页", "Retry");
     public string DlOpenSteamClient => T("用 Steam 客户端打开", "Open in Steam");
+
+    public string DlTabCollections => T("Steam 合集", "Collections");
+    public string DlColSearchHint => T("搜索合集关键词，或粘贴 Steam 合集链接 / ID...", "Search collections, or paste Steam Collection URL / ID...");
+    public string DlColLoad => T("查找 / 解析", "Load");
+    public string DlColBrowseWeb => T("逛合集广场", "Browse All");
+    public string DlColOpenPage => T("打开此合集网页", "Open Page");
+    public string DlColSortTrend => T("热门合集", "Trending");
+    public string DlColSortSubs => T("最多订阅", "Most Subscribed");
+    public string DlColSortRecent => T("最新发布", "Most Recent");
+    public string DlColSortRated => T("最高评分", "Top Rated");
+    public string DlColSelectNew => T("仅选未安装", "Uninstalled Only");
+    public string DlColSelectAll => T("全选", "Select All");
+    public string DlColSelectNone => T("清空", "Clear");
+    public string DlColEmptyTitle => T("选择或解析一个 Steam 合集", "Select or Load a Steam Collection");
+    public string DlColEmptyHint => T("从左侧选择合集，或在上方直接输入 Steam 合集链接 / ID（类似 MC 整合包一键勾选批量安装）", "Pick a collection on the left, or paste a Steam Collection URL / ID above to batch install.");
+    public string DlColOpenCollection => T("打开合集安装", "Open Collection");
+    public string DlColInstallChecked => T("安装选中 Mod", "Install Selected");
+    public string DlBtnMyCollections => T("我的合集", "My Collections");
+    public string DlBtnCreateCollection => T("+ 新建合集", "+ New Collection");
+    public string DlBtnUploadLocal => T("↑ 上传本地 Mod", "↑ Upload Local");
+    public string DlBtnSteamLogin => T("登录 Steam", "Steam Login");
+
+    public string InstTitle => T("本地实例 / 整合包", "Instances / Modpacks");
+    public string InstBtnNew => T("+ 新建实例", "+ Add Instance");
+    public string InstBtnSwitch => T("切换为此实例", "Activate");
+    public string InstBtnSwitchLaunch => T("切换并启动", "Activate & Launch");
+    public string InstBtnManageMods => T("编辑 Mod", "Edit Mods");
+    public string InstBtnInstallMissing => T("补全缺失工坊 Mod", "Install Missing");
+    public string InstBtnDuplicate => T("复制", "Copy");
+    public string InstBtnRename => T("重命名", "Rename");
+    public string InstBtnExport => T("导出", "Export");
+    public string InstBtnImport => T("导入", "Import");
+    public string InstBadgeActive => T("当前使用", "ACTIVE");
+    public string DlColActionsMenu => T("我的合集 ▾", "My Collections ▾");
 }

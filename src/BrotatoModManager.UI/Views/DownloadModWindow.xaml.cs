@@ -1,415 +1,470 @@
-using System.ComponentModel;
-using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Text.RegularExpressions;
-using System.Windows;
-using System.Windows.Interop;
-using System.Windows.Media;
-using BrotatoModManager.UI.Infrastructure;
-using BrotatoModManager.UI.Services;
-using BrotatoModManager.UI.ViewModels;
-using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.Wpf;
-
-namespace BrotatoModManager.UI.Views;
-
-public partial class DownloadModWindow : Window
-{
-    private readonly MainViewModel _vm;
-    private WebView2? _webView;
-    private string _activeUrl;
-    private string? _detectedModId;
-    private string? _detectedThunderstorePkg;
-    private readonly HashSet<CoreWebView2DownloadOperation> _activeDownloads = new();
-
-    [DllImport("dwmapi.dll", PreserveSig = true)]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
-    public DownloadModWindow(MainViewModel vm, string initialUrl)
-    {
-        InitializeComponent();
-        _vm = vm;
-        _activeUrl = initialUrl;
-
-        var layout = LayoutState.Load();
-        Width = Math.Clamp(layout.DownloadWinWidth, 820, 3840);
-        Height = Math.Clamp(layout.DownloadWinHeight, 520, 2160);
-
-        CacheListBox.ItemsSource = _vm.CachedMods;
-        SourceInitialized += (_, _) => DarkWindowHelper.Apply(this);
-        Loaded += async (_, _) => await InitAndNavigateAsync(_activeUrl);
-    }
-
-    public void NavigateWorkshop(string url)
-    {
-        TabWorkshop.IsChecked = true;
-        _activeUrl = url;
-        RateLimitFallback.Visibility = Visibility.Collapsed;
-        WebLoadingBar.Visibility = Visibility.Visible;
-        UpdateDetectedMod(url);
-        if (_webView?.CoreWebView2 is not null)
-        {
-            _webView.Visibility = Visibility.Visible;
-            _webView.CoreWebView2.Navigate(url);
-        }
-    }
-
-    private async Task InitAndNavigateAsync(string url)
-    {
-        WebLoadingBar.Visibility = Visibility.Visible;
-        UpdateDetectedMod(url);
-        try
-        {
-            Environment.SetEnvironmentVariable("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF0D1017");
-            var userDataDir = Path.Combine(AppConstants.LocalCacheDir, "webview2");
-            Directory.CreateDirectory(userDataDir);
-
-            var wv = new WebView2
-            {
-                DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 13, 16, 23),
-                Visibility = Visibility.Hidden
-            };
-            WebHost.Children.Clear();
-            WebHost.Children.Add(wv);
-            _webView = wv;
-
-            var envOpts = new CoreWebView2EnvironmentOptions { AreBrowserExtensionsEnabled = true };
-            var env = await CoreWebView2Environment.CreateAsync(null, userDataDir, envOpts);
-            if (_webView != wv) { wv.Dispose(); return; }
-            await wv.EnsureCoreWebView2Async(env);
-            if (_webView != wv) { wv.Dispose(); return; }
-
-            wv.CoreWebView2.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark;
-            wv.CoreWebView2.Settings.AreDevToolsEnabled = false;
-            wv.CoreWebView2.Settings.IsStatusBarEnabled = false;
-            wv.CoreWebView2.Settings.IsPasswordAutosaveEnabled = true;
-            wv.CoreWebView2.Settings.IsGeneralAutofillEnabled = true;
-            wv.CoreWebView2.DownloadStarting += CoreWebView2_DownloadStarting;
-
-            // Inject dark boot paint + Steam header cleanup BEFORE the first page paints
-            var uiSet = UiSettings.Load();
-            var steamCssJson = uiSet.HideSteamWebHeader
-                ? System.Text.Json.JsonSerializer.Serialize(uiSet.SteamWebInjectedCss)
-                : "null";
-
-            await wv.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync($$"""
-                (() => {
-                    const h = location.hostname.toLowerCase();
-                    if (!h.includes('steamcommunity.com') && !h.includes('nexusmods.com') && !h.includes('thunderstore.io')) return;
-                    const apply = () => {
-                        if (document.documentElement) {
-                            document.documentElement.style.backgroundColor = '#0d1017';
-                            document.documentElement.style.colorScheme = 'dark';
-                        }
-                        const steamCss = {{steamCssJson}};
-                        if (steamCss && h.includes('steamcommunity.com') && document.head) {
-                            let s = document.getElementById('ws-studio-clean');
-                            if (!s) {
-                                s = document.createElement('style');
-                                s.id = 'ws-studio-clean';
-                                document.head.appendChild(s);
-                            }
-                            s.textContent = steamCss;
-                        }
-                    };
-                    apply();
-                    document.addEventListener('DOMContentLoaded', apply);
-                })();
-                """);
-
-            var adBlock = await WebAdBlockService.AttachFastAsync(wv.CoreWebView2);
-            TxtStatusBadge.Foreground = (Brush)FindResource(adBlock.HasUBlockExtension ? "SuccessBrush" : "TextMutedBrush");
-            TxtStatusBadge.Text = adBlock.StatusLabel;
-            TxtStatusBadge.ToolTip = adBlock.Tooltip;
-
-            bool revealed = false;
-            bool showingError = false;
-            void RevealNow()
-            {
-                if (revealed || showingError) return;
-                revealed = true;
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (_webView == wv && wv.Visibility != Visibility.Visible)
-                        wv.Visibility = Visibility.Visible;
-                });
-            }
-
-            wv.CoreWebView2.NavigationStarting += (_, _) =>
-            {
-                showingError = false;
-                WebLoadingBar.Visibility = Visibility.Visible;
-                RateLimitFallback.Visibility = Visibility.Collapsed;
-            };
-
-            wv.CoreWebView2.SourceChanged += (_, _) =>
-            {
-                if (_webView?.CoreWebView2 is null) return;
-                _activeUrl = _webView.CoreWebView2.Source;
-                UpdateDetectedMod(_activeUrl);
-                BtnBack.IsEnabled = _webView.CanGoBack;
-                BtnForward.IsEnabled = _webView.CanGoForward;
-            };
-
-            // Show page as soon as DOM is ready (do NOT wait for slow 30s third-party assets!)
-            wv.CoreWebView2.DOMContentLoaded += (_, _) => RevealNow();
-
-            wv.CoreWebView2.NavigationCompleted += async (_, args) =>
-            {
-                WebLoadingBar.Visibility = Visibility.Collapsed;
-                if (_webView?.CoreWebView2 is null) return;
-                var title = _webView.CoreWebView2.DocumentTitle ?? "";
-                TxtPageTitle.Text = string.IsNullOrWhiteSpace(title) ? Loc.Instance.DlTabWorkshop : title;
-
-                bool isErrorPage = !args.IsSuccess ||
-                    title.Contains("错误", StringComparison.OrdinalIgnoreCase) ||
-                    title.Contains("Error", StringComparison.OrdinalIgnoreCase);
-
-                if (isErrorPage && _activeUrl.Contains("steamcommunity.com", StringComparison.OrdinalIgnoreCase))
-                {
-                    showingError = true;
-                    await ShowRateLimitFallbackAsync();
-                    return;
-                }
-
-                RevealNow();
-            };
-
-            wv.CoreWebView2.NewWindowRequested += (_, args) =>
-            {
-                args.Handled = true;
-                if (!string.IsNullOrWhiteSpace(args.Uri) && !WebAdBlockService.IsBlockedUrl(args.Uri))
-                    wv.CoreWebView2.Navigate(args.Uri);
-            };
-
-            // Start navigating immediately without waiting for uBlock copy
-            wv.CoreWebView2.Navigate(url);
-
-            // Safety net: never leave the WebView hidden for more than 1.8s
-            _ = Task.Delay(1800).ContinueWith(_ => RevealNow());
-
-            // If uBlock isn't installed in this profile yet, copy & install it in the background
-            if (!adBlock.HasUBlockExtension)
-            {
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(400);
-                    await Dispatcher.InvokeAsync(async () =>
-                    {
-                        if (_webView != wv || wv.CoreWebView2 is null) return;
-                        var installed = await WebAdBlockService.TryInstallUBlockInBackgroundAsync(wv.CoreWebView2);
-                        if (installed is not null)
-                        {
-                            TxtStatusBadge.Foreground = (Brush)FindResource("SuccessBrush");
-                            TxtStatusBadge.Text = installed.StatusLabel;
-                            TxtStatusBadge.ToolTip = installed.Tooltip;
-                        }
-                    });
-                });
-            }
-        }
-        catch (Exception ex)
-        {
-            WebLoadingBar.Visibility = Visibility.Collapsed;
-            TxtStatusBadge.Text = $"WebView2 Error: {ex.Message}";
-        }
-    }
-
-    private void CoreWebView2_DownloadStarting(object? sender, CoreWebView2DownloadStartingEventArgs args)
-    {
-        var ext = Path.GetExtension(args.ResultFilePath);
-        if (!ext.Equals(".zip", StringComparison.OrdinalIgnoreCase) &&
-            !ext.Equals(".pak", StringComparison.OrdinalIgnoreCase) &&
-            !ext.Equals(".tmod", StringComparison.OrdinalIgnoreCase) &&
-            !ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) &&
-            !ext.Equals(".pck", StringComparison.OrdinalIgnoreCase))
-            return;
-
-        var tempDir = Path.Combine(Path.GetTempPath(), $"ws_webdl_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        var destFile = Path.Combine(tempDir, Path.GetFileName(args.ResultFilePath));
-
-        args.ResultFilePath = destFile;
-        args.Handled = true;
-
-        var op = args.DownloadOperation;
-        _activeDownloads.Add(op);
-
-        Dispatcher.Invoke(() =>
-        {
-            TxtStatusBadge.Foreground = (Brush)FindResource("AccentBrush");
-            TxtStatusBadge.Text = $"Downloading {Path.GetFileName(destFile)}...";
-        });
-
-        op.BytesReceivedChanged += (_, _) => Dispatcher.Invoke(() =>
-        {
-            TxtStatusBadge.Text = $"Downloading {op.BytesReceived / 1024.0:F0} KB...";
-        });
-
-        op.StateChanged += async (_, _) =>
-        {
-            if (op.State == CoreWebView2DownloadState.Completed)
-            {
-                _activeDownloads.Remove(op);
-                await Dispatcher.InvokeAsync(async () =>
-                {
-                    TxtStatusBadge.Text = $"Installing {Path.GetFileName(destFile)}...";
-                    var (ok, msg) = await _vm.InstallBatchAsync(new[] { destFile }, false);
-                    TxtStatusBadge.Foreground = (Brush)FindResource(ok ? "SuccessBrush" : "DangerBrush");
-                    TxtStatusBadge.Text = ok ? $"\u2713 {msg}" : $"\u2715 {msg}";
-                    try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
-                });
-            }
-            else if (op.State == CoreWebView2DownloadState.Interrupted)
-            {
-                _activeDownloads.Remove(op);
-                Dispatcher.Invoke(() =>
-                {
-                    TxtStatusBadge.Foreground = (Brush)FindResource("DangerBrush");
-                    TxtStatusBadge.Text = $"Download interrupted ({op.InterruptReason})";
-                    try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
-                });
-            }
-        };
-    }
-
-    private void UpdateDetectedMod(string url)
-    {
-        TxtBottomUrl.Text = url;
-        var m = Regex.Match(url, @"steamcommunity\.com/sharedfiles/filedetails/\?id=(\d+)", RegexOptions.IgnoreCase);
-        _detectedModId = m.Success ? m.Groups[1].Value : null;
-        _detectedThunderstorePkg = ThunderstoreService.TryParsePackageTarget(url, out var tsNs, out var tsName) ? $"{tsNs}/{tsName}" : null;
-        UpdateBottomButtonState();
-    }
-
-    private void UpdateBottomButtonState()
-    {
-        if (TabWorkshop is null || BtnConfirmInstall is null) return;
-        if (TabWorkshop.IsChecked == true)
-        {
-            var detected = _detectedModId ?? _detectedThunderstorePkg;
-            BtnConfirmInstall.IsEnabled = !string.IsNullOrEmpty(detected);
-            if (!string.IsNullOrEmpty(detected))
-            {
-                BtnConfirmInstall.Content = $"{Loc.Instance.DlInstallPage} ({detected})";
-                BtnConfirmInstall.ToolTip = null;
-            }
-            else
-            {
-                bool isExternalSite = !_activeUrl.Contains("steamcommunity.com", StringComparison.OrdinalIgnoreCase) &&
-                                      !_activeUrl.Contains("thunderstore.io", StringComparison.OrdinalIgnoreCase);
-                BtnConfirmInstall.Content = isExternalSite
-                    ? (Loc.Instance.IsEnglish ? "Auto-Install on Download" : "点网页下载自动接管")
-                    : Loc.Instance.DlInstallPage;
-                BtnConfirmInstall.ToolTip = isExternalSite
-                    ? (Loc.Instance.IsEnglish
-                        ? "Click Download on this site (.zip/.pak/.tmod/.dll/.pck) to install automatically."
-                        : "直接点击网页上的下载按钮（支持 .zip / .pak / .tmod / .dll / .pck），工具会自动接管安装。")
-                    : null;
-            }
-        }
-        else
-        {
-            BtnConfirmInstall.IsEnabled = true;
-            BtnConfirmInstall.Content = Loc.Instance.DlInstallSelected;
-        }
-    }
-
-    private void SourceTab_Changed(object sender, RoutedEventArgs e)
-    {
-        if (PanelWorkshop is null) return;
-        PanelWorkshop.Visibility = TabWorkshop.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        PanelBatch.Visibility = TabBatch.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        PanelCache.Visibility = TabCache.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        UpdateBottomButtonState();
-    }
-
-    private async void ConfirmInstall_Click(object sender, RoutedEventArgs e)
-    {
-        BtnConfirmInstall.IsEnabled = false;
-        try
-        {
-            var targetId = _detectedModId ?? _detectedThunderstorePkg;
-            if (TabWorkshop.IsChecked == true && !string.IsNullOrEmpty(targetId))
-            {
-                TxtStatusBadge.Foreground = (Brush)FindResource("AccentBrush");
-                TxtStatusBadge.Text = $"Installing {targetId}...";
-                var (ok, msg) = await _vm.InstallBatchAsync(new[] { targetId }, false);
-                TxtStatusBadge.Foreground = (Brush)FindResource(ok ? "SuccessBrush" : "DangerBrush");
-                TxtStatusBadge.Text = ok ? $"\u2713 {msg}" : $"\u2715 {msg}";
-            }
-            else if (TabBatch.IsChecked == true)
-            {
-                var lines = BatchInputBox.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                    .Select(x => x.Trim().Trim('"')).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
-                if (lines.Count > 0)
-                {
-                    await _vm.InstallBatchAsync(lines, false);
-                    BatchInputBox.Text = "";
-                }
-            }
-            else if (TabCache.IsChecked == true)
-            {
-                var checkedIds = _vm.CachedMods.Where(c => c.IsChecked).Select(c => c.ModId).ToList();
-                if (checkedIds.Count > 0)
-                {
-                    await _vm.InstallBatchAsync(checkedIds, offline: true);
-                    foreach (var c in _vm.CachedMods) c.IsChecked = false;
-                }
-            }
-        }
-        finally { UpdateBottomButtonState(); }
-    }
-
-    private async Task ShowRateLimitFallbackAsync()
-    {
-        Dispatcher.Invoke(() =>
-        {
-            RateLimitFallback.Visibility = Visibility.Visible;
-            FallbackMetaCard.Visibility = Visibility.Collapsed;
-        });
-
-        if (string.IsNullOrWhiteSpace(_detectedModId)) return;
-        try
-        {
-            var meta = await WorkshopApiExtensions.FetchRichSingleAsync(_detectedModId);
-            if (meta is null) return;
-            var thumb = await ThumbnailCacheService.GetOrDownloadAsync(meta.ModId, meta.PreviewUrl);
-            Dispatcher.Invoke(() =>
-            {
-                FallbackTitle.Text = meta.Title;
-                FallbackStats.Text = $"ID: {meta.ModId}  \u00b7  {meta.Subscriptions:N0} subs  \u00b7  {(meta.FileSize / 1024.0):F1} KB";
-                FallbackDesc.Text = TextTranslatorService.CleanSteamBbCode(meta.Description);
-                FallbackThumb.Source = thumb;
-                FallbackMetaCard.Visibility = Visibility.Visible;
-            });
-        }
-        catch { }
-    }
-
-    private void OpenSteamClient_Click(object sender, RoutedEventArgs e)
-    {
-        var steamUrl = !string.IsNullOrWhiteSpace(_detectedModId)
-            ? $"steam://url/CommunityFilePage/{_detectedModId}"
-            : $"steam://url/SteamWorkshopPage/{_vm.CurrentSession?.WorkshopAppId ?? "1942280"}";
-        try { Process.Start(new ProcessStartInfo { FileName = steamUrl, UseShellExecute = true }); } catch { }
-    }
-
-    private void Back_Click(object sender, RoutedEventArgs e) { if (_webView?.CanGoBack == true) _webView.GoBack(); }
-    private void Forward_Click(object sender, RoutedEventArgs e) { if (_webView?.CanGoForward == true) _webView.GoForward(); }
-    private void Reload_Click(object sender, RoutedEventArgs e) => _webView?.Reload();
-    private void OpenExternal_Click(object sender, RoutedEventArgs e)
-    {
-        try { Process.Start(new ProcessStartInfo { FileName = _activeUrl, UseShellExecute = true }); } catch { }
-    }
-    private void Close_Click(object sender, RoutedEventArgs e) => Close();
-
-    private void Window_Closing(object? sender, CancelEventArgs e)
-    {
-        var layout = LayoutState.Load();
-        if (WindowState == WindowState.Normal) { layout.DownloadWinWidth = Width; layout.DownloadWinHeight = Height; }
-        layout.Save();
-        try { WebHost.Children.Clear(); _webView?.Dispose(); _webView = null; } catch { }
-    }
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using BrotatoModManager.UI.Infrastructure;
+using BrotatoModManager.UI.Models;
+using BrotatoModManager.UI.Services;
+using BrotatoModManager.UI.ViewModels;
+
+namespace BrotatoModManager.UI.Views;
+
+public partial class DownloadModWindow : Window
+{
+    private readonly IModWorkspaceHost _host;
+    private readonly DownloadCenterViewModel _vm;
+    private readonly string _initialUrl;
+
+    private string? _detectedModId;
+    private string? _detectedThunderstorePkg;
+    private string? _manageCollectionId;
+    private WorkshopCollectionDetails? _detectedCollection;
+
+        private bool _browserInitialized;
+
+    public DownloadModWindow(IModWorkspaceHost host, string initialUrl, string? initialCollectionId = null)
+    {
+        InitializeComponent();
+        _host = host;
+        _initialUrl = initialUrl;
+        _vm = new DownloadCenterViewModel(host);
+        DataContext = _vm;
+        _vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(DownloadCenterViewModel.InstallCheckedButtonText)
+                or nameof(DownloadCenterViewModel.CheckedCollectionCount)
+                or nameof(DownloadCenterViewModel.LoadedCollectionUrl))
+            {
+                UpdateBottomActionState();
+            }
+            else if (e.PropertyName == nameof(DownloadCenterViewModel.StatusBadgeText))
+            {
+                TxtStatusBadge.Foreground = (Brush)FindResource(
+                    _vm.StatusIsError ? "DangerBrush" : (_vm.StatusIsPositive ? "SuccessBrush" : "AccentBrush"));
+            }
+        };
+
+        var layout = LayoutState.Load();
+        Width = Math.Clamp(layout.DownloadWinWidth, 860, 3840);
+        Height = Math.Clamp(layout.DownloadWinHeight, 540, 2160);
+
+        WireWebHostEvents();
+        SourceInitialized += (_, _) => DarkWindowHelper.Apply(this);
+
+        if (!string.IsNullOrWhiteSpace(initialCollectionId) && _vm.IsSteamWorkshopSession)
+        {
+            TabCollection.IsChecked = true;
+            _vm.CollectionQuery = initialCollectionId;
+            Loaded += async (_, _) =>
+            {
+                UpdateBottomActionState();
+                await _vm.LoadCollectionByIdAsync(initialCollectionId);
+            };
+        }
+        else
+        {
+            Loaded += async (_, _) =>
+            {
+                _browserInitialized = true;
+                await WebHost.NavigateAsync(_initialUrl);
+            };
+        }
+    }
+
+    public void NavigateWorkshop(string url)
+    {
+        TabWorkshop.IsChecked = true;
+        _ = WebHost.NavigateAsync(url);
+    }
+
+    public void SyncInstalledState() => _vm.SyncInstalledBadges();
+
+    public void OpenCollection(string collectionId)
+    {
+        if (!_vm.IsSteamWorkshopSession) return;
+        TabCollection.IsChecked = true;
+        _vm.CollectionQuery = collectionId;
+        _ = _vm.LoadCollectionByIdAsync(collectionId);
+    }
+
+    private void WireWebHostEvents()
+    {
+        WebHost.FallbackSteamAppId = _host.CurrentSession?.WorkshopAppId;
+        WebHost.SourceUrlChanged += (_, url) => Dispatcher.Invoke(() => OnBrowserUrlChanged(url));
+        WebHost.DocumentTitleChanged += (_, title) => Dispatcher.Invoke(() =>
+        {
+            TxtPageTitle.Text = string.IsNullOrWhiteSpace(title) ? Loc.Instance.DlTabWorkshop : title;
+        });
+        WebHost.NavigationStateChanged += (_, nav) => Dispatcher.Invoke(() =>
+        {
+            BtnBack.IsEnabled = nav.CanGoBack;
+            BtnForward.IsEnabled = nav.CanGoForward;
+        });
+        WebHost.AdBlockStatusChanged += (_, res) => Dispatcher.Invoke(() =>
+        {
+            TxtStatusBadge.Foreground = (Brush)FindResource(res.HasUBlockExtension ? "SuccessBrush" : "TextMutedBrush");
+            _vm.StatusBadgeText = res.StatusLabel;
+            TxtStatusBadge.ToolTip = res.Tooltip;
+        });
+        WebHost.DownloadStatusChanged += (_, st) => Dispatcher.Invoke(() =>
+        {
+            _vm.SetStatus(st.Text, false, st.Level == StatusLevel.Error);
+        });
+        WebHost.DownloadCapturedFile += (_, filePath) => Dispatcher.InvokeAsync(async () =>
+        {
+            _vm.SetStatus($"Installing {Path.GetFileName(filePath)}...", false, false);
+            var (ok, msg) = await _host.InstallBatchAsync(new[] { filePath }, false);
+            _vm.SetStatus(ok ? $"\u2713 {msg}" : $"\u2715 {msg}", ok, !ok);
+            var dir = Path.GetDirectoryName(filePath);
+            try { if (dir is not null && Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        });
+    }
+
+    private void OnBrowserUrlChanged(string url)
+    {
+        var mManage = Regex.Match(url, @"steamcommunity\.com/sharedfiles/managecollection/\?id=(\d+)", RegexOptions.IgnoreCase);
+        _manageCollectionId = mManage.Success ? mManage.Groups[1].Value : null;
+
+        var mItem = Regex.Match(url, @"steamcommunity\.com/sharedfiles/filedetails/\?id=(\d+)", RegexOptions.IgnoreCase);
+        _detectedModId = mItem.Success ? mItem.Groups[1].Value : null;
+
+        _detectedThunderstorePkg = ThunderstoreService.TryParsePackageTarget(url, out var tsNs, out var tsName) ? $"{tsNs}/{tsName}" : null;
+        _detectedCollection = null;
+        UpdateBottomActionState();
+
+        var probeId = _manageCollectionId ?? _detectedModId;
+        if (!string.IsNullOrEmpty(probeId) && _vm.IsSteamWorkshopSession)
+            _ = ProbeCollectionAsync(probeId);
+    }
+
+    private async Task ProbeCollectionAsync(string itemId)
+    {
+        try
+        {
+            var col = await SteamCollectionService.FetchCollectionAsync(itemId, WorkshopMetaCacheService.UpsertRange);
+            if (col is null || (_detectedModId != itemId && _manageCollectionId != itemId)) return;
+            _detectedCollection = col;
+            UpdateBottomActionState();
+        }
+        catch { }
+    }
+
+    private void UpdateBottomActionState()
+    {
+        if (TabWorkshop is null || BtnConfirmInstall is null) return;
+
+        if (TabWorkshop.IsChecked == true)
+        {
+            TxtBottomUrl.Text = WebHost.CurrentUrl;
+            bool canUpload = _vm.IsSteamWorkshopSession && _host.InstalledMods.Count > 0 &&
+                             (!string.IsNullOrEmpty(_manageCollectionId) || _detectedCollection is not null);
+            BtnUploadLocalMods.Visibility = canUpload ? Visibility.Visible : Visibility.Collapsed;
+
+            if (_vm.IsSteamWorkshopSession && (_detectedCollection is not null || !string.IsNullOrEmpty(_manageCollectionId)))
+            {
+                var cid = _detectedCollection?.CollectionId ?? _manageCollectionId!;
+                var countPart = _detectedCollection is not null ? $" · {_detectedCollection.ChildModIds.Count}" : "";
+                BtnConfirmInstall.IsEnabled = true;
+                BtnConfirmInstall.Content = $"{Loc.Instance.DlColOpenCollection} ({cid}{countPart})";
+                return;
+            }
+
+            var detected = _detectedModId ?? _detectedThunderstorePkg;
+            BtnConfirmInstall.IsEnabled = !string.IsNullOrEmpty(detected);
+            BtnConfirmInstall.Content = !string.IsNullOrEmpty(detected)
+                ? $"{Loc.Instance.DlInstallPage} ({detected})"
+                : Loc.Instance.DlInstallPage;
+        }
+        else if (TabCollection.IsChecked == true)
+        {
+            BtnUploadLocalMods.Visibility = Visibility.Collapsed;
+            BtnConfirmInstall.IsEnabled = _vm.CheckedCollectionCount > 0;
+            BtnConfirmInstall.Content = _vm.InstallCheckedButtonText;
+            TxtBottomUrl.Text = _vm.LoadedCollectionUrl;
+        }
+        else
+        {
+            BtnUploadLocalMods.Visibility = Visibility.Collapsed;
+            BtnConfirmInstall.IsEnabled = true;
+            BtnConfirmInstall.Content = Loc.Instance.DlInstallSelected;
+            TxtBottomUrl.Text = "";
+        }
+    }
+
+    private void SourceTab_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        UpdateBottomActionState();
+        if (TabCollection.IsChecked == true) _vm.EnsureCollectionsInitialized();
+        else if (TabWorkshop.IsChecked == true && !_browserInitialized) { _browserInitialized = true; _ = WebHost.NavigateAsync(_initialUrl); }
+    }
+
+    private void CollectionQueryBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter) { _vm.ExecuteLoadOrSearchCollection(); e.Handled = true; }
+    }
+
+    private void OpenInNewBrowserWindow(string url)
+    {
+        var win = new WebBrowserWindow(_host, url) { Owner = this };
+        win.Show();
+    }
+
+    private void OpenCurrentCollectionInNewBrowser_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.LoadedCollection is null) return;
+        var url = string.Format(AppConstants.WorkshopItemUrlFormat, _vm.LoadedCollection.CollectionId, UiSettings.Load().SteamLanguageParam);
+        OpenInNewBrowserWindow(url);
+    }
+
+    private void BtnColActions_Click(object sender, RoutedEventArgs e)
+    {
+        if (BtnColActions.ContextMenu is not { } menu) return;
+        menu.Items.Clear();
+
+        menu.Items.Add(MakeMenuItem($"{Loc.Instance.DlBtnMyCollections} ({Loc.Instance.DlBtnSteamLogin})", () =>
+        {
+            var url = _vm.SteamAppIdOrNull is { } appId
+                ? $"https://steamcommunity.com/my/myworkshopfiles/?section=collections&appid={appId}"
+                : "https://steamcommunity.com/my/myworkshopfiles/?section=collections";
+            OpenInNewBrowserWindow(url);
+        }));
+
+        menu.Items.Add(MakeMenuItem(Loc.Instance.DlBtnCreateCollection, () =>
+        {
+            var url = _vm.SteamAppIdOrNull is { } appId
+                ? $"https://steamcommunity.com/sharedfiles/editcollection/?appid={appId}"
+                : "https://steamcommunity.com/sharedfiles/editcollection/";
+            OpenInNewBrowserWindow(url);
+        }));
+
+        if (_vm.LoadedCollection is { } col)
+        {
+            menu.Items.Add(new Separator());
+            menu.Items.Add(MakeMenuItem(Loc.Instance.DlColOpenPage, () => OpenCurrentCollectionInNewBrowser_Click(sender, e)));
+            if (_host.InstalledMods.Count > 0)
+            {
+                menu.Items.Add(MakeMenuItem(Loc.Instance.DlBtnUploadLocal, () =>
+                {
+                    var dlg = new UploadCollectionWindow(_host, col.CollectionId, col.Title) { Owner = this };
+                    dlg.ShowDialog();
+                    if (dlg.UploadedAny) _ = _vm.LoadCollectionByIdAsync(col.CollectionId);
+                }));
+            }
+        }
+
+        menu.PlacementTarget = BtnColActions;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private void CollectionListBox_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var lbi = FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject);
+        if (lbi is not null) { CollectionListBox.SelectedItem = lbi.DataContext; lbi.Focus(); }
+    }
+
+    private void CollectionListBox_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (CollectionListBox.SelectedItem is not CollectionSummaryRow row || CollectionListBox.ContextMenu is not { } menu)
+        {
+            e.Handled = true;
+            return;
+        }
+        menu.Items.Clear();
+
+        bool en = Loc.Instance.IsEnglish;
+        var url = string.Format(AppConstants.WorkshopItemUrlFormat, row.CollectionId, UiSettings.Load().SteamLanguageParam);
+        menu.Items.Add(MakeMenuItem(en ? "Open in Built-in Browser Window" : "在新内置浏览器窗口打开", () => OpenInNewBrowserWindow(url)));
+        menu.Items.Add(MakeMenuItem(en ? "Open in System Browser" : "在系统浏览器打开", () => OpenExternal(url)));
+        if (_host.InstalledMods.Count > 0)
+        {
+            menu.Items.Add(new Separator());
+            menu.Items.Add(MakeMenuItem(Loc.Instance.DlBtnUploadLocal, () =>
+            {
+                var dlg = new UploadCollectionWindow(_host, row.CollectionId, row.Title) { Owner = this };
+                dlg.ShowDialog();
+                if (dlg.UploadedAny) _ = _vm.LoadCollectionByIdAsync(row.CollectionId);
+            }));
+        }
+        menu.Items.Add(new Separator());
+        menu.Items.Add(MakeMenuItem(en ? "Copy Collection ID" : "复制合集 ID", () => CopyText(row.CollectionId)));
+        menu.Items.Add(MakeMenuItem(en ? "Copy Collection URL" : "复制合集链接", () => CopyText(url)));
+    }
+
+    private void CollectionItemsListBox_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var lbi = FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject);
+        if (lbi is not null) { CollectionItemsListBox.SelectedItem = lbi.DataContext; lbi.Focus(); }
+    }
+
+    private void CollectionItemsListBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        var src = e.OriginalSource as DependencyObject;
+        if (FindAncestor<CheckBox>(src) is not null || FindAncestor<ScrollBar>(src) is not null) return;
+        if (CollectionItemsListBox.SelectedItem is CollectionModRow row)
+            _ = ShowCollectionModDetailsAsync(row);
+    }
+
+    private void CollectionItemsListBox_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (CollectionItemsListBox.SelectedItem is not CollectionModRow row || CollectionItemsListBox.ContextMenu is not { } menu)
+        {
+            e.Handled = true;
+            return;
+        }
+        menu.Items.Clear();
+
+        bool en = Loc.Instance.IsEnglish;
+        var url = string.Format(AppConstants.WorkshopItemUrlFormat, row.ModId, UiSettings.Load().SteamLanguageParam);
+        menu.Items.Add(MakeMenuItem(en ? "View Details" : "查看详情", () => _ = ShowCollectionModDetailsAsync(row)));
+        menu.Items.Add(MakeMenuItem(en ? "Open in Built-in Browser Window" : "在新内置浏览器窗口打开", () => OpenInNewBrowserWindow(url)));
+        menu.Items.Add(MakeMenuItem(en ? "Open in System Browser" : "在系统浏览器打开", () => OpenExternal(url)));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(MakeMenuItem(en ? "Install This Mod Only" : "仅安装此 Mod", () => _ = _vm.InstallSingleCollectionModAsync(row)));
+        menu.Items.Add(MakeMenuItem(row.IsChecked ? (en ? "Uncheck" : "取消勾选") : (en ? "Check" : "勾选"), () => row.IsChecked = !row.IsChecked));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(MakeMenuItem(en ? "Copy Mod ID" : "复制 Mod ID", () => CopyText(row.ModId)));
+        menu.Items.Add(MakeMenuItem(en ? "Copy Name" : "复制名称", () => CopyText(row.Title)));
+    }
+
+    private async Task ShowCollectionModDetailsAsync(CollectionModRow row)
+    {
+        var url = string.Format(AppConstants.WorkshopItemUrlFormat, row.ModId, UiSettings.Load().SteamLanguageParam);
+        var local = _host.InstalledMods.FirstOrDefault(m => m.ModId.Equals(row.ModId, StringComparison.OrdinalIgnoreCase));
+        if (local is not null)
+        {
+            var win = new ModDetailsWindow(
+                ModDetailModel.FromInstalled(local),
+                onOpenHomepage: () => OpenInNewBrowserWindow(url),
+                onOpenLocation: () => _host.OpenModFolder(local.Info.WsDir),
+                onNotify: (kind, msg) => _host.Notify(kind, local.Title, msg))
+            { Owner = this };
+            win.ShowDialog();
+            return;
+        }
+
+        var metaMap = WorkshopMetaCacheService.GetSnapshot();
+        metaMap.TryGetValue(row.ModId, out var meta);
+        if (meta is null)
+        {
+            try { meta = await WorkshopApiExtensions.FetchRichSingleAsync(row.ModId); }
+            catch { }
+        }
+
+        var thumb = row.Thumbnail;
+        if (thumb is null && !string.IsNullOrWhiteSpace(meta?.PreviewUrl))
+        {
+            try { thumb = await ThumbnailCacheService.GetOrDownloadAsync(row.ModId, meta!.PreviewUrl); }
+            catch { }
+        }
+
+        var model = ModDetailModel.FromRemoteWorkshop(row.ModId, row.Title, row.FileSize, thumb, meta, url);
+        var detailsWin = new ModDetailsWindow(
+            model,
+            onOpenHomepage: () => OpenInNewBrowserWindow(url),
+            onOpenLocation: null,
+            onNotify: (kind, msg) => _host.Notify(kind, model.Title, msg))
+        { Owner = this };
+        detailsWin.ShowDialog();
+    }
+
+    private async void ConfirmInstall_Click(object sender, RoutedEventArgs e)
+    {
+        BtnConfirmInstall.IsEnabled = false;
+        try
+        {
+            if (TabWorkshop.IsChecked == true && _vm.IsSteamWorkshopSession && (_detectedCollection is not null || !string.IsNullOrEmpty(_manageCollectionId)))
+            {
+                OpenCollection(_detectedCollection?.CollectionId ?? _manageCollectionId!);
+                return;
+            }
+
+            var target = _detectedModId ?? _detectedThunderstorePkg;
+            if (TabWorkshop.IsChecked == true && !string.IsNullOrEmpty(target))
+            {
+                _vm.SetStatus($"Installing {target}...", false, false);
+                var (ok, msg) = await _host.InstallBatchAsync(new[] { target }, false);
+                _vm.SetStatus(ok ? $"\u2713 {msg}" : $"\u2715 {msg}", ok, !ok);
+            }
+            else if (TabCollection.IsChecked == true)
+            {
+                await _vm.InstallCheckedCollectionModsAsync();
+            }
+            else if (TabBatch.IsChecked == true)
+            {
+                await _vm.InstallBatchInputAsync();
+            }
+            else if (TabCache.IsChecked == true)
+            {
+                await _vm.InstallCachedModsAsync();
+            }
+        }
+        finally { UpdateBottomActionState(); }
+    }
+
+    private void UploadLocalMods_Click(object sender, RoutedEventArgs e)
+    {
+        var colId = _detectedCollection?.CollectionId ?? _manageCollectionId;
+        if (string.IsNullOrWhiteSpace(colId)) return;
+
+        var dlg = new UploadCollectionWindow(_host, colId, _detectedCollection?.Title) { Owner = this };
+        dlg.ShowDialog();
+        if (dlg.UploadedAny) WebHost.Reload();
+    }
+
+    private void Back_Click(object sender, RoutedEventArgs e) => WebHost.GoBack();
+    private void Forward_Click(object sender, RoutedEventArgs e) => WebHost.GoForward();
+    private void Reload_Click(object sender, RoutedEventArgs e) => WebHost.Reload();
+    private void OpenExternal_Click(object sender, RoutedEventArgs e) => OpenExternal(WebHost.CurrentUrl);
+    private void Close_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void CopyText(string text)
+    {
+        try { Clipboard.SetText(text); _vm.SetStatus(Loc.Instance.T($"已复制: {text}", $"Copied: {text}"), false, false); }
+        catch { }
+    }
+
+    private static void OpenExternal(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); } catch { }
+    }
+
+    private static MenuItem MakeMenuItem(string header, Action action)
+    {
+        var item = new MenuItem { Header = header };
+        item.Click += (_, _) => action();
+        return item;
+    }
+
+    private static T? FindAncestor<T>(DependencyObject? current) where T : DependencyObject
+    {
+        while (current is not null)
+        {
+            if (current is T match) return match;
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+        return null;
+    }
+
+        private void Window_Closing(object? sender, CancelEventArgs e)
+    {
+        _vm.Dispose();
+        var layout = LayoutState.Load();
+        if (WindowState == WindowState.Normal) { layout.DownloadWinWidth = Width; layout.DownloadWinHeight = Height; }
+        layout.Save();
+
+        var mw = Application.Current?.MainWindow;
+        if (mw is { IsLoaded: true, IsVisible: true, WindowState: not WindowState.Minimized } && mw != this)
+            mw.Activate();
+
+        WebHost.Dispose();
+    }
 }

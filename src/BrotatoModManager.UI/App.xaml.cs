@@ -1,3 +1,4 @@
+using BrotatoModManager.UI.Views;
 using System.IO;
 using System.Windows;
 
@@ -28,8 +29,15 @@ public partial class App : Application
             var logPath = Path.Combine(AppContext.BaseDirectory, "crash.log");
             File.WriteAllText(logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}]\n{ex}\n");
             Console.Error.WriteLine(ex.ToString());
-            MessageBox.Show($"程序运行发生异常：\n\n{ex.Message}\n\n详情: {ex.InnerException?.Message}",
-                "Workshop Studio 错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            if (Current?.Dispatcher.CheckAccess() == true)
+            {
+                new CrashReportWindow(ex, logPath).ShowDialog();
+            }
+            else
+            {
+                MessageBox.Show($"程序运行发生异常：\n\n{ex.Message}\n\n详情: {ex.InnerException?.Message}",
+                    "Workshop Studio 错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
         catch { }
     }

@@ -21,6 +21,10 @@ public sealed record RichWorkshopMetadata(
     long Subscriptions,
     List<string>? Tags = null);
 
+public sealed record WorkshopBatchReport(
+    Dictionary<string, RichWorkshopMetadata> Found,
+    Dictionary<string, int> FailedResultCodes);
+
 public static class SteamWorkshopClient
 {
     private const string SteamCmdDownloadUrl = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip";
@@ -40,65 +44,79 @@ public static class SteamWorkshopClient
         CancellationToken ct = default)
         => (await FetchRichBatchAsync(new[] { modId }, onFetched, ct)).GetValueOrDefault(modId);
 
-    public static async Task<Dictionary<string, RichWorkshopMetadata>> FetchRichBatchAsync(
-        IEnumerable<string> modIds,
-        Action<IEnumerable<RichWorkshopMetadata>>? onFetched = null,
-        CancellationToken ct = default)
-    {
-        var result = new Dictionary<string, RichWorkshopMetadata>(StringComparer.OrdinalIgnoreCase);
-        var ids = modIds.Where(id => Regex.IsMatch(id, @"^\d+$")).Distinct().ToList();
-        if (ids.Count == 0) return result;
-
-        for (int offset = 0; offset < ids.Count; offset += 50)
-        {
-            var chunk = ids.Skip(offset).Take(50).ToList();
-            try
-            {
-                var form = new Dictionary<string, string> { ["itemcount"] = chunk.Count.ToString() };
-                for (int i = 0; i < chunk.Count; i++) form[$"publishedfileids[{i}]"] = chunk[i];
-
-                using var content = new FormUrlEncodedContent(form);
-                using var resp = await SharedHttp.Download.PostAsync(
-                    "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/", content, ct);
-                if (!resp.IsSuccessStatusCode) continue;
-
-                var json = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct));
-                var arr = json?["response"]?["publishedfiledetails"]?.AsArray();
-                if (arr is null) continue;
-
-                foreach (var d in arr)
-                {
-                    if (d is null || d["result"]?.GetValue<int>() != 1) continue;
-                    var id = d["publishedfileid"]?.ToString();
-                    if (string.IsNullOrEmpty(id)) continue;
-
-                    var tags = d["tags"] is JsonArray tagArr
-                        ? tagArr.Select(t => t?["tag"]?.ToString() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().ToList()
-                        : new List<string>();
-
-                    result[id] = new RichWorkshopMetadata(
-                        ModId: id,
-                        Title: d["title"]?.GetValue<string>() ?? $"Mod_{id}",
-                        PreviewUrl: d["preview_url"]?.GetValue<string>(),
-                        Description: d["description"]?.GetValue<string>(),
-                        DirectFileUrl: d["file_url"]?.GetValue<string>(),
-                        FileName: d["filename"]?.GetValue<string>(),
-                        FileSize: ParseLong(d["file_size"]),
-                        TimeCreated: ParseLong(d["time_created"]),
-                        TimeUpdated: ParseLong(d["time_updated"]),
-                        ConsumerAppId: d["consumer_app_id"]?.ToString(),
-                        Subscriptions: ParseLong(d["subscriptions"]),
-                        Tags: tags);
-                }
-            }
-            catch (OperationCanceledException) { throw; }
-            catch { }
-        }
-
-        if (result.Count > 0)
-            onFetched?.Invoke(result.Values);
-
-        return result;
+        public static async Task<Dictionary<string, RichWorkshopMetadata>> FetchRichBatchAsync(
+        IEnumerable<string> modIds,
+        Action<IEnumerable<RichWorkshopMetadata>>? onFetched = null,
+        CancellationToken ct = default)
+        => (await FetchBatchReportAsync(modIds, onFetched, ct)).Found;
+
+    public static async Task<WorkshopBatchReport> FetchBatchReportAsync(
+        IEnumerable<string> modIds,
+        Action<IEnumerable<RichWorkshopMetadata>>? onFetched = null,
+        CancellationToken ct = default)
+    {
+        var result = new Dictionary<string, RichWorkshopMetadata>(StringComparer.OrdinalIgnoreCase);
+        var failed = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var ids = modIds.Where(id => Regex.IsMatch(id, @"^\d+$")).Distinct().ToList();
+        if (ids.Count == 0) return new WorkshopBatchReport(result, failed);
+
+        for (int offset = 0; offset < ids.Count; offset += 50)
+        {
+            var chunk = ids.Skip(offset).Take(50).ToList();
+            try
+            {
+                var form = new Dictionary<string, string> { ["itemcount"] = chunk.Count.ToString() };
+                for (int i = 0; i < chunk.Count; i++) form[$"publishedfileids[{i}]"] = chunk[i];
+
+                using var content = new FormUrlEncodedContent(form);
+                using var resp = await SharedHttp.Download.PostAsync(
+                    "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/", content, ct);
+                if (!resp.IsSuccessStatusCode) continue;
+
+                var json = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct));
+                var arr = json?["response"]?["publishedfiledetails"]?.AsArray();
+                if (arr is null) continue;
+
+                foreach (var d in arr)
+                {
+                    if (d is null) continue;
+                    var id = d["publishedfileid"]?.ToString();
+                    if (string.IsNullOrEmpty(id)) continue;
+
+                    int resCode = d["result"]?.GetValue<int>() ?? 0;
+                    if (resCode != 1)
+                    {
+                        failed[id] = resCode;
+                        continue;
+                    }
+
+                    var tags = d["tags"] is JsonArray tagArr
+                        ? tagArr.Select(t => t?["tag"]?.ToString() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().ToList()
+                        : new List<string>();
+
+                    result[id] = new RichWorkshopMetadata(
+                        ModId: id,
+                        Title: d["title"]?.GetValue<string>() ?? $"Mod_{id}",
+                        PreviewUrl: d["preview_url"]?.GetValue<string>(),
+                        Description: d["description"]?.GetValue<string>(),
+                        DirectFileUrl: d["file_url"]?.GetValue<string>(),
+                        FileName: d["filename"]?.GetValue<string>(),
+                        FileSize: ParseLong(d["file_size"]),
+                        TimeCreated: ParseLong(d["time_created"]),
+                        TimeUpdated: ParseLong(d["time_updated"]),
+                        ConsumerAppId: d["consumer_app_id"]?.ToString(),
+                        Subscriptions: ParseLong(d["subscriptions"]),
+                        Tags: tags);
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+        }
+
+        if (result.Count > 0)
+            onFetched?.Invoke(result.Values);
+
+        return new WorkshopBatchReport(result, failed);
     }
 
     public static async Task<(string ContentPath, bool IsDirectory, bool IsTemp)> DownloadModQuietAsync(

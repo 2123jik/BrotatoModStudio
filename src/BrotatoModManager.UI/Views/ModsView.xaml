@@ -18,10 +18,19 @@
             </Grid.RowDefinitions>
 
             <DockPanel Grid.Row="0" Margin="2,0,0,4">
-                <Button DockPanel.Dock="Right" Style="{StaticResource TagPillButton}" Command="{Binding ClearTagFilterCommand}"
-                        Visibility="{Binding HasActiveTagFilter, Converter={StaticResource BoolToVis}}" VerticalAlignment="Center">
-                    <TextBlock FontSize="11" Foreground="{StaticResource AccentBrush}"><Run Text="#"/><Run Text="{Binding ActiveTagFilter, Mode=OneWay}"/><Run Text=" ×"/></TextBlock>
-                </Button>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{StaticResource TagPillButton}" Command="{Binding ClearTagFilterCommand}" Margin="0,0,6,0"
+                            Visibility="{Binding HasActiveTagFilter, Converter={StaticResource BoolToVis}}" VerticalAlignment="Center">
+                        <TextBlock FontSize="11" Foreground="{StaticResource AccentBrush}"><Run Text="#"/><Run Text="{Binding ActiveTagFilter, Mode=OneWay}"/><Run Text=" ×"/></TextBlock>
+                    </Button>
+                    <ComboBox x:Name="InstanceSwitchBox" Width="170" Height="24" FontSize="11"
+                              ItemsSource="{Binding Instances}"
+                              SelectedItem="{Binding ActiveInstance, Mode=OneWay}"
+                              SelectionChanged="InstanceSwitchBox_SelectionChanged"
+                              Margin="0,0,4,0"/>
+                    <Button Style="{StaticResource SmallButton}" Content="+" ToolTip="{Binding InstBtnNew, Source={x:Static infra:Loc.Instance}}"
+                            Command="{Binding NewInstanceCommand}" MinWidth="24"/>
+                </StackPanel>
                 <TextBlock Text="{Binding ModsHeaderSummary}" FontSize="13.5" FontWeight="Bold" VerticalAlignment="Center"/>
             </DockPanel>
 
@@ -34,7 +43,7 @@
             </Border>
 
             <DataGrid x:Name="ModsGrid" Grid.Row="2" ItemsSource="{Binding FilteredMods}"
-                      SelectionChanged="ModsGrid_SelectionChanged"
+                      SelectionChanged="ModsGrid_SelectionChanged" PreviewKeyDown="ModsGrid_PreviewKeyDown"
                       MouseDoubleClick="ModsGrid_MouseDoubleClick"
                       Sorting="ModsGrid_Sorting"
                       PreviewMouseRightButtonDown="ModsGrid_PreviewMouseRightButtonDown"
@@ -102,6 +111,39 @@
                 </DataGrid.Columns>
             </DataGrid>
 
+            <!-- 3-State Empty Overlays -->
+            <Border Grid.Row="2" Background="Transparent" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Visibility="{Binding IsGameUnbound, Converter={StaticResource BoolToVis}}">
+                <StackPanel HorizontalAlignment="Center" MaxWidth="340">
+                    <Path Data="{StaticResource IconFolder}" Fill="{StaticResource TextMutedBrush}" Width="38" Height="38" Stretch="Uniform" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                    <TextBlock Text="{Binding EmptyNoGameTitle}" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                    <TextBlock Text="{Binding EmptyNoGameHint}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,4,0,14"/>
+                    <Button Style="{StaticResource PrimaryButton}" Content="{Binding BtnBindDir, Source={x:Static infra:Loc.Instance}}" Command="{Binding BrowseGameFolderCommand}" HorizontalAlignment="Center" MinWidth="120"/>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Row="2" Background="Transparent" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Visibility="{Binding IsLibraryEmpty, Converter={StaticResource BoolToVis}}">
+                <StackPanel HorizontalAlignment="Center" MaxWidth="360">
+                    <Path Data="{StaticResource IconPackage}" Fill="{StaticResource TextMutedBrush}" Width="38" Height="38" Stretch="Uniform" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                    <TextBlock Text="{Binding EmptyNoModsTitle}" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                    <TextBlock Text="{Binding EmptyNoModsHint}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,4,0,14"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Button Style="{StaticResource PrimaryButton}" Content="{Binding BtnDownloadMod, Source={x:Static infra:Loc.Instance}}" Command="{Binding OpenDownloadModsWindowCommand}" Margin="0,0,8,0"/>
+                        <Button Content="{Binding BtnAddFiles, Source={x:Static infra:Loc.Instance}}" Command="{Binding BrowseLocalFilesCommand}"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Row="2" Background="Transparent" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Visibility="{Binding IsFilterEmpty, Converter={StaticResource BoolToVis}}">
+                <StackPanel HorizontalAlignment="Center">
+                    <Path Data="{StaticResource IconSearch}" Fill="{StaticResource TextMutedBrush}" Width="32" Height="32" Stretch="Uniform" HorizontalAlignment="Center" Margin="0,0,0,10"/>
+                    <TextBlock Text="{Binding EmptyNoMatchTitle}" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                    <Button Content="{Binding EmptyClearFilterLabel}" Command="{Binding ClearFiltersCommand}" HorizontalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+
             <Border Grid.Row="3" Padding="4,6,4,4" Visibility="{Binding SelectedMod, Converter={StaticResource NullToVis}}">
                 <StackPanel>
                     <DockPanel Margin="0,0,0,2">
@@ -144,8 +186,16 @@
 
             <Grid Grid.Row="4" Margin="0,4,0,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBox x:Name="SearchBox" Grid.Column="0" Text="{Binding LibrarySearchText, UpdateSourceTrigger=PropertyChanged}"
-                         Tag="{Binding SearchHint, Source={x:Static infra:Loc.Instance}}" Margin="0,0,6,0"/>
+                <Grid Grid.Column="0" Margin="0,0,6,0">
+                    <TextBox x:Name="SearchBox" Text="{Binding LibrarySearchText, UpdateSourceTrigger=PropertyChanged}"
+                             Tag="{Binding SearchHint, Source={x:Static infra:Loc.Instance}}" Padding="8,4,26,4"
+                             ToolTip="Ctrl+F"/>
+                    <Button x:Name="BtnClearSearch" Content="&#215;" FontSize="13" Padding="4,0" MinHeight="20" MinWidth="20"
+                            Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextMutedBrush}"
+                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0"
+                            Click="ClearSearch_Click"
+                            Visibility="{Binding LibrarySearchText, Converter={StaticResource NullToVis}}"/>
+                </Grid>
                 <StackPanel Grid.Column="1" Orientation="Horizontal">
                     <StackPanel.Resources>
                         <Style TargetType="RadioButton">
@@ -179,6 +229,8 @@
                     <RadioButton Content="{Binding FilterAll, Source={x:Static infra:Loc.Instance}}" GroupName="ModFilter" IsChecked="{Binding LibraryFilterMode, Converter={StaticResource EqConv}, ConverterParameter=All}" Margin="0,0,3,0"/>
                     <RadioButton Content="{Binding FilterEnabled, Source={x:Static infra:Loc.Instance}}" GroupName="ModFilter" IsChecked="{Binding LibraryFilterMode, Converter={StaticResource EqConv}, ConverterParameter=Enabled}" Margin="0,0,3,0"/>
                     <RadioButton Content="{Binding FilterDisabled, Source={x:Static infra:Loc.Instance}}" GroupName="ModFilter" IsChecked="{Binding LibraryFilterMode, Converter={StaticResource EqConv}, ConverterParameter=Disabled}" Margin="0,0,3,0"/>
+                    <RadioButton Content="{Binding FilterUpdatesLabel}" GroupName="ModFilter" IsChecked="{Binding LibraryFilterMode, Converter={StaticResource EqConv}, ConverterParameter=Updates}"
+                                 Visibility="{Binding HasUpdatesAvailable, Converter={StaticResource BoolToVis}}" Margin="0,0,3,0"/>
                     <RadioButton Content="{Binding FilterIssues, Source={x:Static infra:Loc.Instance}}" GroupName="ModFilter" IsChecked="{Binding LibraryFilterMode, Converter={StaticResource EqConv}, ConverterParameter=Issues}"/>
                 </StackPanel>
             </Grid>
@@ -193,7 +245,7 @@
             <StackPanel>
                 <Button Style="{StaticResource PrimaryButton}" Content="{Binding BtnDownloadMod, Source={x:Static infra:Loc.Instance}}" Command="{Binding OpenDownloadModsWindowCommand}" Margin="0,0,0,4"/>
                 <Button Content="{Binding BtnCheckUpdates, Source={x:Static infra:Loc.Instance}}" Command="{Binding CheckUpdatesCommand}" Margin="0,0,0,4"/>
-                <Button Content="{Binding BtnFixCompat, Source={x:Static infra:Loc.Instance}}" Command="{Binding FixCompatSelectedCommand}" Margin="0,0,0,4"/>
+                <Button Content="{Binding BtnFixCompat, Source={x:Static infra:Loc.Instance}}" Command="{Binding FixCompatSelectedCommand}" Visibility="{Binding ShowCompatControls, Converter={StaticResource BoolToVis}}" Margin="0,0,0,4"/>
                 <Button Content="{Binding BtnAddFiles, Source={x:Static infra:Loc.Instance}}" Command="{Binding BrowseLocalFilesCommand}" Margin="0,0,0,10"/>
 
                 <Button Style="{StaticResource DangerButton}" Content="{Binding BtnDelete, Source={x:Static infra:Loc.Instance}}" Command="{Binding DeleteSelectedModsCommand}" Margin="0,0,0,4"/>
@@ -203,7 +255,10 @@
                 <Button Content="{Binding BtnViewHomepage, Source={x:Static infra:Loc.Instance}}" Command="{Binding OpenModHomepageCommand}" Margin="0,0,0,4"/>
                 <Button Content="{Binding BtnExportList, Source={x:Static infra:Loc.Instance}}" Command="{Binding ExportModListCommand}" Margin="0,0,0,8"/>
 
-                <TextBox Text="{Binding CompatGameVer}" ToolTip="Patch Game Version" Tag="1.2.0.7" FontSize="11"/>
+                <StackPanel Visibility="{Binding ShowCompatControls, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="{Binding CompatTargetLabel}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" Margin="2,0,0,2"/>
+                    <TextBox Text="{Binding CompatGameVer}" Tag="1.2.0.7" FontSize="11"/>
+                </StackPanel>
             </StackPanel>
         </DockPanel>
     </Grid>

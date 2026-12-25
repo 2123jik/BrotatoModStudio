@@ -71,7 +71,33 @@
                 </Grid>
             </Border>
 
-            <ProgressBar Grid.Row="1" IsIndeterminate="True" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"/>
+            <Border Grid.Row="1" Background="{StaticResource BgElevatedBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="0,0,0,1" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="28"/>
+                        <RowDefinition Height="3"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Margin="12,0,8,0">
+                        <Button DockPanel.Dock="Right" Style="{StaticResource SmallButton}"
+                                Content="{Binding CancelTaskButtonText}"
+                                Command="{Binding CancelTaskCommand}"
+                                Visibility="{Binding CanCancelTask, Converter={StaticResource BoolToVis}}"
+                                VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding BusyProgressText}" FontFamily="Consolas"
+                                   FontSize="11" Foreground="{StaticResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" Margin="0,0,8,0"/>
+                            <TextBlock Text="{Binding BusyStatusText}" FontSize="11.5" Foreground="{StaticResource TextPrimaryBrush}"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <ProgressBar Grid.Row="1" Height="3" Minimum="0" Maximum="100"
+                                 IsIndeterminate="{Binding IsBusyIndeterminate}"
+                                 Value="{Binding BusyProgressPercent, Mode=OneWay}"/>
+                </Grid>
+            </Border>
 
             <Grid Grid.Row="2">
                 <Grid.ColumnDefinitions>
@@ -97,10 +123,17 @@
                                     <TextBlock Text="{Binding NavLogs, Source={x:Static infra:Loc.Instance}}" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"/>
                                 </StackPanel>
                             </RadioButton>
+                            <RadioButton Style="{StaticResource NavRadioButton}" GroupName="MainNav" Command="{Binding NavigateCommand}" CommandParameter="{x:Static infra:AppPage.Instances}"
+                                         IsChecked="{Binding ActivePage, Converter={StaticResource EqConv}, ConverterParameter=Instances, Mode=OneWay}">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="{StaticResource IconPackage}" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" Width="13" Height="13" Stretch="Uniform" Margin="0,0,8,0"/>
+                                    <TextBlock Text="{Binding NavInstances, Source={x:Static infra:Loc.Instance}}" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"/>
+                                </StackPanel>
+                            </RadioButton>
                             <RadioButton Style="{StaticResource NavRadioButton}" GroupName="MainNav" Command="{Binding NavigateCommand}" CommandParameter="{x:Static infra:AppPage.Mods}"
                                          IsChecked="{Binding ActivePage, Converter={StaticResource EqConv}, ConverterParameter=Mods, Mode=OneWay}">
                                 <StackPanel Orientation="Horizontal">
-                                    <Path Data="{StaticResource IconPackage}" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" Width="13" Height="13" Stretch="Uniform" Margin="0,0,8,0"/>
+                                    <Path Data="{StaticResource IconWrench}" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" Width="13" Height="13" Stretch="Uniform" Margin="0,0,8,0"/>
                                     <TextBlock Text="{Binding NavMods, Source={x:Static infra:Loc.Instance}}" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"/>
                                 </StackPanel>
                             </RadioButton>
@@ -119,6 +152,7 @@
 
                 <Grid Grid.Column="2" Margin="8">
                     <views:LogsView Visibility="{Binding ActivePage, Converter={StaticResource EqToVis}, ConverterParameter=Logs}"/>
+                    <views:InstancesView Visibility="{Binding ActivePage, Converter={StaticResource EqToVis}, ConverterParameter=Instances}"/>
                     <views:ModsView x:Name="ModsPageView" Visibility="{Binding ActivePage, Converter={StaticResource EqToVis}, ConverterParameter=Mods}"/>
                     <views:SettingsView Visibility="{Binding ActivePage, Converter={StaticResource EqToVis}, ConverterParameter=Settings}"/>
                 </Grid>
@@ -129,14 +163,33 @@
                     </Border>
                 </Border>
 
-                <ItemsControl Grid.Column="2" ItemsSource="{Binding Toasts}" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="8,0,0,8" IsHitTestVisible="False">
+                <ItemsControl Grid.Column="2" ItemsSource="{Binding Toasts}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,8,8" Panel.ZIndex="20">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border x:Name="ToastBd" Background="{StaticResource BgElevatedBrush}" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="4" Padding="9,6" Margin="0,4,0,0" Width="260">
-                                <StackPanel>
-                                    <TextBlock x:Name="ToastTitle" Text="{Binding Title}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
-                                    <TextBlock Text="{Binding Message}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                                </StackPanel>
+                            <Border x:Name="ToastBd" Background="{StaticResource BgElevatedBrush}" BorderBrush="{StaticResource AccentBrush}"
+                                    BorderThickness="1" CornerRadius="5" Padding="10,7" Margin="0,5,0,0" Width="290"
+                                    MouseEnter="Toast_MouseEnter" MouseLeave="Toast_MouseLeave">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock x:Name="ToastTitle" Text="{Binding Title}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
+                                        <TextBlock Text="{Binding Message}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0" MaxHeight="66" TextTrimming="CharacterEllipsis"/>
+                                        <Button Style="{StaticResource LinkCopyButton}" FontSize="10.5" Foreground="{StaticResource AccentBrush}"
+                                                Content="{Binding ToastViewLogsLabel, RelativeSource={RelativeSource AncestorType=Window}, FallbackValue=Logs}"
+                                                Margin="0,4,0,0" HorizontalAlignment="Left"
+                                                Visibility="{Binding IsActionableError, Converter={StaticResource BoolToVis}}"
+                                                Command="{Binding DataContext.OpenLogsFromToastCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="&#215;" FontSize="13" Padding="5,0" MinHeight="20" MinWidth="20"
+                                            Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextMutedBrush}"
+                                            VerticalAlignment="Top" Margin="4,-2,-4,0"
+                                            Command="{Binding DataContext.DismissToastCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            CommandParameter="{Binding}"/>
+                                </Grid>
                             </Border>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding Kind}" Value="{x:Static models:ToastKind.Success}"><Setter TargetName="ToastBd" Property="BorderBrush" Value="{StaticResource SuccessBrush}"/><Setter TargetName="ToastTitle" Property="Foreground" Value="{StaticResource SuccessBrush}"/></DataTrigger>
@@ -157,8 +210,7 @@
                                 <TextBlock Text="{Binding BtnLaunch, Source={x:Static infra:Loc.Instance}}" Foreground="White"/>
                             </StackPanel>
                         </Button>
-                        <Button Content="{Binding BtnKill, Source={x:Static infra:Loc.Instance}}" Command="{Binding KillGameCommand}" Margin="0,0,6,0"/>
-                        <Button Content="{Binding BtnClose, Source={x:Static infra:Loc.Instance}}" Click="Close_Click"/>
+                        <Button Content="{Binding BtnKill, Source={x:Static infra:Loc.Instance}}" Command="{Binding KillGameCommand}"/>
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -171,7 +223,7 @@
                             </Ellipse.Style>
                         </Ellipse>
                         <TextBlock Text="{Binding RunningProcessText}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,12,0"/>
-                        <TextBlock Text="{Binding BusyStatusText}" FontSize="11.5" Foreground="{StaticResource AccentBrush}"/>
+                        <TextBlock Text="{Binding BusyStatusText}" FontSize="11.5" Foreground="{StaticResource AccentBrush}" Visibility="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"/>
                     </StackPanel>
                 </DockPanel>
             </Border>

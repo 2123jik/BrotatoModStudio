@@ -3,31 +3,65 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:infra="clr-namespace:BrotatoModManager.UI.Infrastructure">
     <Grid>
-        <Grid.RowDefinitions><RowDefinition Height="28"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-        <DockPanel Grid.Row="0" Margin="0,0,0,4">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <Button Style="{StaticResource SmallButton}" Content="{Binding CtxCopyAllLogs, Source={x:Static infra:Loc.Instance}}" Command="{Binding CopyAllLogsCommand}" Margin="0,0,4,0"/>
-                <Button Style="{StaticResource SmallButton}" Content="{Binding CtxClearLogs, Source={x:Static infra:Loc.Instance}}" Command="{Binding ClearConsoleCommand}"/>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="30"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,5">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Grid Width="180" Margin="0,0,8,0">
+                    <TextBox x:Name="FilterBox" MinHeight="24" Height="24" FontSize="11" Padding="7,2,24,2"
+                             TextChanged="FilterBox_TextChanged"/>
+                    <Button x:Name="BtnClearFilter" Content="&#215;" FontSize="13" Padding="4,0" MinHeight="18" MinWidth="18"
+                            Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextMutedBrush}"
+                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0"
+                            Visibility="Collapsed" Click="ClearFilter_Click"/>
+                </Grid>
+                <CheckBox x:Name="ChkAutoScroll" IsChecked="True" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <Button Style="{StaticResource SmallButton}" Content="{Binding CtxCopyAllLogs, Source={x:Static infra:Loc.Instance}}"
+                        Command="{Binding CopyAllLogsCommand}" Margin="0,0,4,0"/>
+                <Button Style="{StaticResource SmallButton}" Content="{Binding CtxClearLogs, Source={x:Static infra:Loc.Instance}}"
+                        Command="{Binding ClearConsoleCommand}"/>
             </StackPanel>
-            <TextBlock Text="{Binding TitleTerminalLog, Source={x:Static infra:Loc.Instance}}" FontSize="13.5" FontWeight="Bold" VerticalAlignment="Center"/>
+
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="{Binding TitleTerminalLog, Source={x:Static infra:Loc.Instance}}"
+                           FontSize="13.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                <Border Background="{StaticResource BgElevatedBrush}" CornerRadius="3" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="TxtLineCount" Text="0" FontFamily="Consolas" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+                </Border>
+            </StackPanel>
         </DockPanel>
-        <ListBox Grid.Row="1" Tag="{Binding}" ItemsSource="{Binding ConsoleLogs}" Background="{StaticResource BgInputBrush}"
-                 BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1"
-                 FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Padding="6">
-            <ListBox.ContextMenu>
-                <ContextMenu DataContext="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource Self}}">
-                    <MenuItem Header="{Binding CtxCopyLine, Source={x:Static infra:Loc.Instance}}" Command="{Binding CopyTextCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                    <MenuItem Header="{Binding CtxCopyAllLogs, Source={x:Static infra:Loc.Instance}}" Command="{Binding CopyAllLogsCommand}"/>
-                    <Separator/>
-                    <MenuItem Header="{Binding CtxClearLogs, Source={x:Static infra:Loc.Instance}}" Command="{Binding ClearConsoleCommand}"/>
-                </ContextMenu>
-            </ListBox.ContextMenu>
-            <ListBox.ItemContainerStyle>
-                <Style TargetType="ListBoxItem">
-                    <Setter Property="Padding" Value="2,1"/>
-                    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value></Setter>
-                </Style>
-            </ListBox.ItemContainerStyle>
-        </ListBox>
+
+        <Border Grid.Row="1" Background="{StaticResource BgInputBrush}"
+                BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="5" ClipToBounds="True">
+            <RichTextBox x:Name="LogEditor"
+                         IsReadOnly="True"
+                         IsReadOnlyCaretVisible="False"
+                         IsDocumentEnabled="False"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         Padding="10,8"
+                         FontFamily="Consolas"
+                         FontSize="11.5"
+                         Foreground="{StaticResource TextSecondaryBrush}"
+                         SelectionBrush="{StaticResource AccentBlueBrush}"
+                         SelectionOpacity="0.45"
+                         VerticalScrollBarVisibility="Auto"
+                         HorizontalScrollBarVisibility="Disabled"
+                         ContextMenuOpening="LogEditor_ContextMenuOpening">
+                <FlowDocument PagePadding="0"/>
+                <RichTextBox.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem x:Name="MiCopySelection" InputGestureText="Ctrl+C" Click="CopySelection_Click"/>
+                        <MenuItem x:Name="MiSelectAll" InputGestureText="Ctrl+A" Click="SelectAll_Click"/>
+                        <MenuItem Header="{Binding CtxCopyAllLogs, Source={x:Static infra:Loc.Instance}}" Click="CopyAll_Click"/>
+                        <Separator/>
+                        <MenuItem Header="{Binding CtxClearLogs, Source={x:Static infra:Loc.Instance}}" Click="Clear_Click"/>
+                    </ContextMenu>
+                </RichTextBox.ContextMenu>
+            </RichTextBox>
+        </Border>
     </Grid>
 </UserControl>

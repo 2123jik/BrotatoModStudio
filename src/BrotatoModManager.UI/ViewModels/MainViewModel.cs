@@ -16,7 +16,7 @@ using Microsoft.Win32;
 
 namespace BrotatoModManager.UI.ViewModels;
 
-public sealed class MainViewModel : ObservableObject
+public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
 {
     private readonly DispatcherTimer _processTimer;
     private int _refreshVersion;
@@ -55,6 +55,19 @@ public sealed class MainViewModel : ObservableObject
     private bool _hasHealthAlert;
     private string _healthAlertText = "";
     private bool _hasLegacyTrash;
+    private bool _isLoadingSettings;
+    private string _settingsSavedBadge = "";
+    private int _savedBadgeVersion;
+    private readonly SemaphoreSlim _busyOpGate = new(1, 1);
+    private CancellationTokenSource? _activeTaskCts;
+    private Guid _activeTaskId;
+    private bool _isBusyIndeterminate = true;
+    private double _busyProgressPercent;
+    private string _busyProgressText = "";
+    private bool _canCancelTask;
+    private bool _isCanceling;
+    private InstanceCardRow? _activeInstance;
+    private InstanceCardRow? _selectedInstance;
 
     public MainViewModel()
     {
@@ -64,6 +77,7 @@ public sealed class MainViewModel : ObservableObject
         RecentGames = new ObservableCollection<GameProfileItem>();
         Toasts = new ObservableCollection<ToastMessage>();
         ConsoleLogs = new ObservableCollection<string>();
+        Instances = new ObservableCollection<InstanceCardRow>();
 
         NavigateCommand = new RelayCommand(p => { if (p is AppPage page) ActivePage = page; });
         RefreshAllCommand = new RelayCommand(RefreshWorkspace);
@@ -85,7 +99,7 @@ public sealed class MainViewModel : ObservableObject
         ExportModListCommand = new RelayCommand(ExportModList, () => Mods.Count > 0);
         OpenModFolderCommand = new RelayCommand(p => OpenFolder(p?.ToString()));
         TranslateSelectedModCommand = new AsyncRelayCommand(TranslateSelectedModAsync, () => SelectedMod is not null && SelectedMod.HasRealDescription);
-        ShowFullDescriptionCommand = new RelayCommand(ShowFullDescription, () => SelectedMod is not null && SelectedMod.HasRealDescription);
+        ShowFullDescriptionCommand = new RelayCommand(ShowFullDescription, () => SelectedMod is not null);
 
         FilterByTagCommand = new RelayCommand(p =>
         {
@@ -104,6 +118,21 @@ public sealed class MainViewModel : ObservableObject
         ClearConsoleCommand = new RelayCommand(() => ConsoleLogs.Clear());
         CopyTextCommand = new RelayCommand(CopyText);
         CopyAllLogsCommand = new RelayCommand(() => CopyText(string.Join(Environment.NewLine, ConsoleLogs)), () => ConsoleLogs.Count > 0);
+        DismissToastCommand = new RelayCommand(p => { if (p is ToastMessage t) Toasts.Remove(t); });
+        OpenLogsFromToastCommand = new RelayCommand(p => { if (p is ToastMessage t) Toasts.Remove(t); ActivePage = AppPage.Logs; });
+        ClearFiltersCommand = new RelayCommand(() => { LibrarySearchText = ""; ActiveTagFilter = ""; LibraryFilterMode = ModFilterMode.All; });
+        CancelTaskCommand = new RelayCommand(CancelActiveTask, () => CanCancelTask && !_isCanceling);
+
+        NewInstanceCommand = new AsyncRelayCommand(CreateNewInstanceAsync, () => CurrentSession is not null && !IsBusy);
+        SwitchToInstanceCommand = new AsyncRelayCommand(() => SelectedInstance is null ? Task.CompletedTask : SwitchToInstanceAsync(SelectedInstance, false), () => SelectedInstance is not null && !SelectedInstance.IsActive && !IsBusy);
+        SwitchAndLaunchInstanceCommand = new AsyncRelayCommand(() => SelectedInstance is null ? Task.CompletedTask : SwitchToInstanceAsync(SelectedInstance, true), () => SelectedInstance is not null && !IsBusy);
+        OpenActiveInstanceModsCommand = new AsyncRelayCommand(OpenSelectedInstanceInModsAsync, () => SelectedInstance is not null && !IsBusy);
+        DuplicateInstanceCommand = new RelayCommand(DuplicateSelectedInstance, () => SelectedInstance is not null && !IsBusy);
+        RenameInstanceCommand = new RelayCommand(RenameSelectedInstance, () => SelectedInstance is not null && !IsBusy);
+        DeleteInstanceCommand = new RelayCommand(DeleteSelectedInstance, () => SelectedInstance is not null && Instances.Count > 1 && !IsBusy);
+        InstallMissingInstanceModsCommand = new AsyncRelayCommand(InstallMissingInstanceModsAsync, () => SelectedInstance is { HasMissingWorkshop: true } && !IsBusy);
+        ExportInstanceCommand = new RelayCommand(ExportSelectedInstance, () => SelectedInstance is not null);
+        ImportInstanceCommand = new AsyncRelayCommand(ImportInstanceAsync, () => CurrentSession is not null && !IsBusy);
 
         _processTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _processTimer.Tick += (_, _) => UpdateRunningProcessStatus();
@@ -118,6 +147,7 @@ public sealed class MainViewModel : ObservableObject
     public ObservableCollection<GameProfileItem> RecentGames { get; }
     public ObservableCollection<ToastMessage> Toasts { get; }
     public ObservableCollection<string> ConsoleLogs { get; }
+    public ObservableCollection<InstanceCardRow> Instances { get; }
 
     public ICommand NavigateCommand { get; }
     public ICommand RefreshAllCommand { get; }
@@ -150,6 +180,23 @@ public sealed class MainViewModel : ObservableObject
     public ICommand ClearConsoleCommand { get; }
     public ICommand CopyTextCommand { get; }
     public ICommand CopyAllLogsCommand { get; }
+    public ICommand DismissToastCommand { get; }
+    public ICommand OpenLogsFromToastCommand { get; }
+    public ICommand ClearFiltersCommand { get; }
+    public ICommand CancelTaskCommand { get; }
+    public ICommand NewInstanceCommand { get; }
+    public ICommand SwitchToInstanceCommand { get; }
+    public ICommand SwitchAndLaunchInstanceCommand { get; }
+    public ICommand OpenActiveInstanceModsCommand { get; }
+    public ICommand DuplicateInstanceCommand { get; }
+    public ICommand RenameInstanceCommand { get; }
+    public ICommand DeleteInstanceCommand { get; }
+    public ICommand InstallMissingInstanceModsCommand { get; }
+    public ICommand ExportInstanceCommand { get; }
+    public ICommand ImportInstanceCommand { get; }
+
+    public InstanceCardRow? ActiveInstance { get => _activeInstance; private set => SetProperty(ref _activeInstance, value); }
+    public InstanceCardRow? SelectedInstance { get => _selectedInstance; set { if (SetProperty(ref _selectedInstance, value)) CommandManager.InvalidateRequerySuggested(); } }
 
     public AppPage ActivePage { get => _activePage; set => SetProperty(ref _activePage, value); }
 
@@ -163,8 +210,32 @@ public sealed class MainViewModel : ObservableObject
                 OnPropertyChanged(nameof(HeaderAppIdBadge));
                 OnPropertyChanged(nameof(HeaderEmulatorSummary));
                 OnPropertyChanged(nameof(HeaderEmulatorShort));
+                OnPropertyChanged(nameof(ShowCompatControls));
+                NotifyEmptyStates();
             }
         }
+    }
+
+    public bool ShowCompatControls => CurrentSession?.BackendKind == GameBackendKind.GoldbergWorkshop;
+    public bool IsGameUnbound => CurrentSession is null;
+    public bool IsLibraryEmpty => CurrentSession is not null && Mods.Count == 0;
+    public bool IsFilterEmpty => CurrentSession is not null && Mods.Count > 0 && FilteredMods.Count == 0;
+    public bool HasUpdatesAvailable => UpdateAvailableCount > 0 || LibraryFilterMode == ModFilterMode.Updates;
+    public string FilterUpdatesLabel => Loc.Instance.IsEnglish ? $"Updates ({UpdateAvailableCount})" : $"有更新 ({UpdateAvailableCount})";
+    public string CompatTargetLabel => Loc.Instance.T("目标版本", "Target Ver");
+    public string SettingsSavedBadge { get => _settingsSavedBadge; private set => SetProperty(ref _settingsSavedBadge, value); }
+    public string EmptyNoGameTitle => Loc.Instance.T("尚未绑定游戏目录", "No Game Bound");
+    public string EmptyNoGameHint => Loc.Instance.T("选择一个游戏根目录以开始管理 Mod", "Select a game folder to start managing mods");
+    public string EmptyNoModsTitle => Loc.Instance.T("当前还没有安装任何 Mod", "No Mods Installed");
+    public string EmptyNoModsHint => Loc.Instance.T("将 .zip / .pak / .tmod / 文件夹拖到这里，或点击下方下载", "Drop .zip / .pak / .tmod / folder here, or download mods below");
+    public string EmptyNoMatchTitle => Loc.Instance.T("没有匹配的 Mod", "No Matching Mods");
+    public string EmptyClearFilterLabel => Loc.Instance.T("清除搜索与筛选", "Clear Filters");
+
+    private void NotifyEmptyStates()
+    {
+        OnPropertyChanged(nameof(IsGameUnbound));
+        OnPropertyChanged(nameof(IsLibraryEmpty));
+        OnPropertyChanged(nameof(IsFilterEmpty));
     }
 
     public string HeaderAppIdBadge => CurrentSession is null ? "NO GAME" : $"AppID {CurrentSession.WorkshopAppId}";
@@ -186,27 +257,96 @@ public sealed class MainViewModel : ObservableObject
     public string RunningProcessText { get => _runningProcessText; private set => SetProperty(ref _runningProcessText, value); }
     public bool IsBusy { get => _isBusy; private set => SetProperty(ref _isBusy, value); }
     public string BusyStatusText { get => _busyStatusText; private set => SetProperty(ref _busyStatusText, value); }
+    public bool IsBusyIndeterminate { get => _isBusyIndeterminate; private set => SetProperty(ref _isBusyIndeterminate, value); }
+    public double BusyProgressPercent { get => _busyProgressPercent; private set => SetProperty(ref _busyProgressPercent, value); }
+    public string BusyProgressText { get => _busyProgressText; private set => SetProperty(ref _busyProgressText, value); }
+    public bool CanCancelTask { get => _canCancelTask; private set => SetProperty(ref _canCancelTask, value); }
+    public string CancelTaskButtonText => _isCanceling
+        ? Loc.Instance.T("正在取消...", "Canceling...")
+        : Loc.Instance.T("取消", "Cancel");
+
+        private (Guid TaskId, CancellationToken Token) BeginBusyTask(string status, bool cancellable = true, bool indeterminate = true)
+    {
+        var prevCts = Interlocked.Exchange(ref _activeTaskCts, null);
+        try { prevCts?.Cancel(); } catch { }
+        prevCts?.Dispose();
+
+        var taskId = Guid.NewGuid();
+        _activeTaskId = taskId;
+        _isCanceling = false;
+        _activeTaskCts = cancellable ? new CancellationTokenSource() : null;
+        CanCancelTask = cancellable;
+        IsBusyIndeterminate = indeterminate;
+        BusyProgressPercent = 0;
+        BusyProgressText = "";
+        OnPropertyChanged(nameof(CancelTaskButtonText));
+        SetBusy(true, status);
+        return (taskId, _activeTaskCts?.Token ?? CancellationToken.None);
+    }
+
+    private void UpdateBusyProgress(int current, int total, string status)
+    {
+        if (total > 0)
+        {
+            IsBusyIndeterminate = false;
+            BusyProgressPercent = Math.Clamp(current * 100.0 / total, 0, 100);
+            BusyProgressText = $"{current}/{total}";
+        }
+        BusyStatusText = status;
+    }
+
+    private void EndBusyTask(Guid taskId)
+    {
+        if (_activeTaskId != taskId) return;
+        var old = Interlocked.Exchange(ref _activeTaskCts, null);
+        old?.Dispose();
+        _isCanceling = false;
+        CanCancelTask = false;
+        IsBusyIndeterminate = true;
+        BusyProgressPercent = 0;
+        BusyProgressText = "";
+        OnPropertyChanged(nameof(CancelTaskButtonText));
+        SetBusy(false, Loc.Instance.StatusReady);
+    }
+
+    public void Dispose()
+    {
+        _processTimer.Stop();
+        CancelActiveTask();
+    }
+
+    public void CancelActiveTask()
+    {
+        var cts = _activeTaskCts;
+        if (cts is null || _isCanceling) return;
+        _isCanceling = true;
+        OnPropertyChanged(nameof(CancelTaskButtonText));
+        BusyStatusText = Loc.Instance.T("正在取消当前任务...", "Canceling task...");
+        CommandManager.InvalidateRequerySuggested();
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
     public bool IsDragOver { get => _isDragOver; set => SetProperty(ref _isDragOver, value); }
     public bool ForceWhenRunning { get => _forceWhenRunning; set => SetProperty(ref _forceWhenRunning, value); }
-    public bool KeepLogsOnLaunch { get => _keepLogsOnLaunch; set => SetProperty(ref _keepLogsOnLaunch, value); }
-    public bool EnableSafetyScan { get => _enableSafetyScan; set => SetProperty(ref _enableSafetyScan, value); }
-    public bool HideSteamWebHeader { get => _hideSteamWebHeader; set => SetProperty(ref _hideSteamWebHeader, value); }
-    public string BlockedExtensionsText { get => _blockedExtensionsText; set => SetProperty(ref _blockedExtensionsText, value); }
-    public string DefaultCompatVersion { get => _defaultCompatVersion; set => SetProperty(ref _defaultCompatVersion, value); }
-    public string SteamCmdPath { get => _steamCmdPath; set => SetProperty(ref _steamCmdPath, value); }
+    public bool KeepLogsOnLaunch { get => _keepLogsOnLaunch; set { if (SetProperty(ref _keepLogsOnLaunch, value)) AutoSaveSettings(); } }
+    public bool EnableSafetyScan { get => _enableSafetyScan; set { if (SetProperty(ref _enableSafetyScan, value)) AutoSaveSettings(); } }
+    public bool HideSteamWebHeader { get => _hideSteamWebHeader; set { if (SetProperty(ref _hideSteamWebHeader, value)) AutoSaveSettings(); } }
+    public string BlockedExtensionsText { get => _blockedExtensionsText; set { if (SetProperty(ref _blockedExtensionsText, value)) AutoSaveSettings(); } }
+    public string DefaultCompatVersion { get => _defaultCompatVersion; set { if (SetProperty(ref _defaultCompatVersion, value)) AutoSaveSettings(); } }
+    public string SteamCmdPath { get => _steamCmdPath; set { if (SetProperty(ref _steamCmdPath, value)) AutoSaveSettings(); } }
     public string SteamCmdStatus { get => _steamCmdStatus; private set => SetProperty(ref _steamCmdStatus, value); }
 
     public string LibrarySearchText { get => _librarySearchText; set { if (SetProperty(ref _librarySearchText, value)) ApplyModFilter(); } }
     public string ActiveTagFilter { get => _activeTagFilter; set { if (SetProperty(ref _activeTagFilter, value)) { OnPropertyChanged(nameof(HasActiveTagFilter)); ApplyModFilter(); } } }
     public bool HasActiveTagFilter => !string.IsNullOrWhiteSpace(_activeTagFilter);
     public Array LanguageOptions => Enum.GetValues(typeof(AppLanguage));
-    public AppLanguage SelectedLanguage { get => _selectedLanguage; set => SetProperty(ref _selectedLanguage, value); }
-    public ModFilterMode LibraryFilterMode { get => _libraryFilterMode; set { if (SetProperty(ref _libraryFilterMode, value)) ApplyModFilter(); } }
+    public AppLanguage SelectedLanguage { get => _selectedLanguage; set { if (SetProperty(ref _selectedLanguage, value)) AutoSaveSettings(); } }
+    public ModFilterMode LibraryFilterMode { get => _libraryFilterMode; set { if (SetProperty(ref _libraryFilterMode, value)) { OnPropertyChanged(nameof(HasUpdatesAvailable)); ApplyModFilter(); } } }
     public InstalledModRow? SelectedMod { get => _selectedMod; set => SetProperty(ref _selectedMod, value); }
     public List<InstalledModRow> SelectedMods { get => _selectedMods; private set => SetProperty(ref _selectedMods, value); }
     public int EnabledCount { get => _enabledCount; private set { if (SetProperty(ref _enabledCount, value)) OnPropertyChanged(nameof(ModsHeaderSummary)); } }
     public int SelectedCount { get => _selectedCount; private set { if (SetProperty(ref _selectedCount, value)) OnPropertyChanged(nameof(ModsHeaderSummary)); } }
-    public int UpdateAvailableCount { get => _updateAvailableCount; private set => SetProperty(ref _updateAvailableCount, value); }
+    public int UpdateAvailableCount { get => _updateAvailableCount; private set { if (SetProperty(ref _updateAvailableCount, value)) { OnPropertyChanged(nameof(HasUpdatesAvailable)); OnPropertyChanged(nameof(FilterUpdatesLabel)); } } }
 
     public string ModsHeaderSummary => Loc.Instance.IsEnglish
         ? $"Mods ({Mods.Count} installed, {EnabledCount} enabled, {SelectedCount} selected)"
@@ -227,6 +367,20 @@ public sealed class MainViewModel : ObservableObject
     }
 
     private void LoadInitialState()
+    {
+        _isLoadingSettings = true;
+        try
+        {
+            LoadInitialStateCore();
+        }
+        finally
+        {
+            _isLoadingSettings = false;
+            NotifyEmptyStates();
+        }
+    }
+
+    private void LoadInitialStateCore()
     {
         var cfg = GamePaths.LoadConfig();
         var s = UiSettings.Load();
@@ -415,6 +569,7 @@ public sealed class MainViewModel : ObservableObject
         UpdateAvailableCount = Mods.Count(m => m.HasUpdate);
         OnPropertyChanged(nameof(ModsHeaderSummary));
         ApplyModFilter();
+        RebuildInstancesView(session);
 
         var keep = FilteredMods.Where(m => selectedIds.Contains(m.ModId)).ToList();
         if (keep.Count == 0 && FilteredMods.Count > 0) keep.Add(FilteredMods[0]);
@@ -447,6 +602,7 @@ public sealed class MainViewModel : ObservableObject
             if (!string.IsNullOrWhiteSpace(fallback)) CompatGameVer = fallback;
         }
 
+        _downloadWindow?.SyncInstalledState();
         _ = AutoHydrateMissingMetadataAsync();
     }
 
@@ -525,6 +681,7 @@ public sealed class MainViewModel : ObservableObject
 
         if (LibraryFilterMode == ModFilterMode.Enabled) query = query.Where(r => r.IsEnabled);
         else if (LibraryFilterMode == ModFilterMode.Disabled) query = query.Where(r => !r.IsEnabled);
+        else if (LibraryFilterMode == ModFilterMode.Updates) query = query.Where(r => r.HasUpdate);
         else if (LibraryFilterMode == ModFilterMode.Issues) query = query.Where(r => r.HasSyncIssue || r.HasMissingDependencies);
 
         if (!string.IsNullOrEmpty(tag))
@@ -566,43 +723,120 @@ public sealed class MainViewModel : ObservableObject
             if (seen.Add($"{row.ModId}|{row.IsEnabled}"))
                 FilteredMods.Add(row);
         }
+        NotifyEmptyStates();
     }
 
-    private void ToggleSingleModEnabled(InstalledModRow row)
-    {
-        if (CurrentSession is null) return;
-        try { ModManagerService.SetModEnabled(CurrentSession, row.ModId, !row.IsEnabled, ForceWhenRunning, new Progress<string>(Log)); RefreshWorkspace(); }
-        catch (Exception ex) { PushToast(ToastKind.Error, row.Title, ex.Message); }
-    }
+        private void ToggleSingleModEnabled(InstalledModRow row) => _ = ToggleSingleModEnabledAsync(row);
+
+    private async Task ToggleSingleModEnabledAsync(InstalledModRow row)
+    {
+        if (CurrentSession is null) return;
+        var session = CurrentSession;
+        if (!await _busyOpGate.WaitAsync(0)) return;
+        var (taskId, _) = BeginBusyTask(row.Title, cancellable: false, indeterminate: true);
+        try
+        {
+            bool next = !row.IsEnabled;
+            var progress = new Progress<string>(Log);
+            await Task.Run(() =>
+            {
+                ModManagerService.SetModEnabled(session, row.ModId, next, ForceWhenRunning, progress);
+                ModInstanceService.UpdateActiveEnabledDelta(
+                    session.GameRootDir, session.WorkshopAppId,
+                    next ? new[] { row.ModId } : null,
+                    next ? null : new[] { row.ModId });
+            });
+        }
+        catch (Exception ex) { PushToast(ToastKind.Error, row.Title, ex.Message); }
+        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
+        await RefreshWorkspaceAsync();
+    }
+
+    public void ToggleSelectedModsEnabled()
+    {
+        if (CurrentSession is null || SelectedMods.Count == 0) return;
+        SetSelectedModsEnabled(SelectedMods.Any(m => !m.IsEnabled));
+    }
+
+    private void SetSelectedModsEnabled(bool enable) => _ = SetSelectedModsEnabledAsync(enable);
+
+    private async Task SetSelectedModsEnabledAsync(bool enable)
+    {
+        if (CurrentSession is null || SelectedMods.Count == 0) return;
+        var session = CurrentSession;
+        var changed = SelectedMods.Where(m => m.IsEnabled != enable).ToList();
+        if (changed.Count == 0) return;
+        if (!await _busyOpGate.WaitAsync(0)) return;
+
+        var (taskId, _) = BeginBusyTask(
+            Loc.Instance.T(enable ? "正在启用..." : "正在禁用...", enable ? "Enabling..." : "Disabling..."),
+            cancellable: false, indeterminate: false);
+        try
+        {
+            var progress = new Progress<string>(Log);
+            await Task.Run(() =>
+            {
+                for (int i = 0; i < changed.Count; i++)
+                {
+                    var r = changed[i];
+                    Application.Current?.Dispatcher.Invoke(() => UpdateBusyProgress(i + 1, changed.Count, r.Title));
+                    ModManagerService.SetModEnabled(session, r.ModId, enable, ForceWhenRunning, progress);
+                }
+                var ids = changed.Select(r => r.ModId).ToList();
+                ModInstanceService.UpdateActiveEnabledDelta(
+                    session.GameRootDir, session.WorkshopAppId,
+                    enable ? ids : null,
+                    enable ? null : ids);
+            });
+        }
+        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
+        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
+        await RefreshWorkspaceAsync();
+    }
+
+    private void DeleteSelectedMods() => _ = DeleteSelectedModsAsync();
+
+    private async Task DeleteSelectedModsAsync()
+    {
+        if (CurrentSession is null || SelectedMods.Count == 0) return;
+        var session = CurrentSession;
+        var targets = SelectedMods.ToList();
+        var msg = targets.Count == 1
+            ? Loc.Instance.T($"确定删除 [{targets[0].Title}]？\n文件将移入 Windows 系统回收站。", $"Delete [{targets[0].Title}] to Recycle Bin?")
+            : Loc.Instance.T($"确定删除选中的 {targets.Count} 个 Mod？\n文件将移入 Windows 系统回收站。", $"Delete {targets.Count} selected mods to Recycle Bin?");
+        if (!DarkConfirmDialog.Show(
+                Application.Current.MainWindow,
+                Loc.Instance.BtnDelete,
+                msg,
+                Loc.Instance.BtnDelete,
+                Loc.Instance.T("取消", "Cancel"),
+                isDanger: true))
+            return;
+
+        if (!await _busyOpGate.WaitAsync(0)) return;
+        var (taskId, _) = BeginBusyTask(Loc.Instance.T("正在删除...", "Deleting..."), cancellable: false, indeterminate: false);
+        try
+        {
+            var progress = new Progress<string>(Log);
+            await Task.Run(() =>
+            {
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    var mod = targets[i];
+                    Application.Current?.Dispatcher.Invoke(() => UpdateBusyProgress(i + 1, targets.Count, mod.Title));
+                    ModManagerService.DeleteModToRecycleBin(session, mod.ModId, mod.IsEnabled, ForceWhenRunning, progress);
+                }
+                ModInstanceService.UpdateActiveEnabledDelta(
+                    session.GameRootDir, session.WorkshopAppId,
+                    null, targets.Select(t => t.ModId));
+            });
+            PushToast(ToastKind.Success, Loc.Instance.BtnDelete, $"{targets.Count} mod(s)");
+        }
+        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
+        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
+        await RefreshWorkspaceAsync();
+    }
 
-    private void SetSelectedModsEnabled(bool enable)
-    {
-        if (CurrentSession is null || SelectedMods.Count == 0) return;
-        try
-        {
-            foreach (var r in SelectedMods.Where(m => m.IsEnabled != enable).ToList())
-                ModManagerService.SetModEnabled(CurrentSession, r.ModId, enable, ForceWhenRunning, new Progress<string>(Log));
-            RefreshWorkspace();
-        }
-        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
-    }
-
-    private void DeleteSelectedMods()
-    {
-        if (CurrentSession is null || SelectedMods.Count == 0) return;
-        var targets = SelectedMods.ToList();
-        var msg = targets.Count == 1
-            ? Loc.Instance.T($"确定删除 [{targets[0].Title}]？\n文件将移入 Windows 系统回收站。", $"Delete [{targets[0].Title}] to Recycle Bin?")
-            : Loc.Instance.T($"确定删除选中的 {targets.Count} 个 Mod？\n文件将移入 Windows 系统回收站。", $"Delete {targets.Count} selected mods to Recycle Bin?");
-        if (MessageBox.Show(msg, Loc.Instance.BtnDelete, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        try
-        {
-            foreach (var mod in targets) ModManagerService.DeleteModToRecycleBin(CurrentSession, mod.ModId, mod.IsEnabled, ForceWhenRunning, new Progress<string>(Log));
-            RefreshWorkspace();
-            PushToast(ToastKind.Success, Loc.Instance.BtnDelete, $"{targets.Count} mod(s)");
-        }
-        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
-    }
 
     private void ExportModList()
     {
@@ -615,31 +849,44 @@ public sealed class MainViewModel : ObservableObject
             PushToast(ToastKind.Success, Loc.Instance.BtnExportList, win.ResultMessage);
     }
 
-    private async Task CheckUpdatesAndThumbnailsAsync()
-    {
-        if (CurrentSession is null || Mods.Count == 0) return;
-        var rows = Mods.Where(m => m.IsWorkshopId).ToList();
-        if (rows.Count == 0) return;
+        private async Task CheckUpdatesAndThumbnailsAsync()
+    {
+        if (CurrentSession is null || Mods.Count == 0) return;
+        var rows = Mods.Where(m => m.IsWorkshopId).ToList();
+        if (rows.Count == 0) return;
+        if (!await _busyOpGate.WaitAsync(0)) return;
+
+        var (taskId, ct) = BeginBusyTask(Loc.Instance.T($"正在检查更新 ({rows.Count})...", $"Checking updates ({rows.Count})..."), cancellable: true, indeterminate: true);
+        try
+        {
+            var map = await WorkshopApiExtensions.FetchRichBatchAsync(rows.Select(r => r.ModId), ct);
+            int updates = 0;
+            int done = 0;
+            foreach (var row in rows)
+            {
+                ct.ThrowIfCancellationRequested();
+                done++;
+                UpdateBusyProgress(done, rows.Count, Loc.Instance.T($"正在刷新元数据：{row.Title}", $"Refreshing: {row.Title}"));
+
+                if (!map.TryGetValue(row.ModId, out var meta)) continue;
+                row.ApplyWorkshopMeta(meta);
+                if (row.HasUpdate) updates++;
+                var thumb = await ThumbnailCacheService.GetOrDownloadAsync(row.ModId, meta.PreviewUrl, ct);
+                if (thumb is not null) row.Thumbnail = thumb;
+            }
+            UpdateAvailableCount = Mods.Count(m => m.HasUpdate);
+            PushToast(ToastKind.Success, Loc.Instance.BtnCheckUpdates, $"{map.Count} checked · {updates} updates");
+        }
+        catch (OperationCanceledException)
+        {
+            UpdateAvailableCount = Mods.Count(m => m.HasUpdate);
+            Log("[已取消] 检查更新已中止。");
+            PushToast(ToastKind.Warning, Loc.Instance.BtnCheckUpdates, Loc.Instance.T("已取消", "Canceled"));
+        }
+        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
+        finally { EndBusyTask(taskId); _busyOpGate.Release(); }
+    }
 
-        SetBusy(true, Loc.Instance.T("正在检查更新...", "Checking updates..."));
-        try
-        {
-            var map = await WorkshopApiExtensions.FetchRichBatchAsync(rows.Select(r => r.ModId));
-            int updates = 0;
-            foreach (var row in rows)
-            {
-                if (!map.TryGetValue(row.ModId, out var meta)) continue;
-                row.ApplyWorkshopMeta(meta);
-                if (row.HasUpdate) updates++;
-                var thumb = await ThumbnailCacheService.GetOrDownloadAsync(row.ModId, meta.PreviewUrl);
-                if (thumb is not null) row.Thumbnail = thumb;
-            }
-            UpdateAvailableCount = Mods.Count(m => m.HasUpdate);
-            PushToast(ToastKind.Success, Loc.Instance.BtnCheckUpdates, $"{map.Count} checked · {updates} updates");
-        }
-        catch (Exception ex) { PushToast(ToastKind.Error, "Error", ex.Message); }
-        finally { SetBusy(false, Loc.Instance.StatusReady); }
-    }
 
     public async void HandleDroppedPaths(string[] paths)
     {
@@ -661,63 +908,201 @@ public sealed class MainViewModel : ObservableObject
         if (dlg.ShowDialog() == true) await InstallBatchAsync(dlg.FileNames, false);
     }
 
-    public async Task<(bool Ok, string Message)> InstallBatchAsync(IEnumerable<string> targets, bool offline)
-    {
-        if (CurrentSession is null) return (false, Loc.Instance.StatusUnbound);
-        var list = targets.ToList();
-        SetBusy(true, $"Installing ({list.Count})...");
-        int ok = 0, fail = 0;
-        string lastMsg = "";
-        var progress = new Progress<string>(Log);
-        try
-        {
-            foreach (var t in list)
-            {
-                try { var (updated, _, title) = await ModManagerService.InstallAsync(CurrentSession, t, offline, ForceWhenRunning, null, null, progress); CurrentSession = updated; lastMsg = title; ok++; }
-                catch (Exception ex) { lastMsg = ex.Message; Log($"[Error] {t}: {ex.Message}"); PushToast(ToastKind.Error, t, ex.Message); fail++; }
-            }
-            RefreshWorkspace();
-            if (ok > 0) PushToast(ToastKind.Success, Loc.Instance.T("安装完成", "Installed"), $"{ok} OK" + (fail > 0 ? $", {fail} failed" : ""));
-            return (fail == 0, ok == 1 && fail == 0 ? lastMsg : $"{ok} OK, {fail} failed");
-        }
-        finally { SetBusy(false, Loc.Instance.StatusReady); }
-    }
+        public async Task<(bool Ok, string Message)> InstallBatchAsync(
+        IEnumerable<string> targets,
+        bool offline,
+        bool expandCollections = true,
+        bool resolveDependencies = true)
+    {
+        if (CurrentSession is null) return (false, Loc.Instance.StatusUnbound);
+        var rawList = targets.ToList();
+        if (rawList.Count == 0) return (true, "");
+
+        await _busyOpGate.WaitAsync();
+        var (taskId, ct) = BeginBusyTask(Loc.Instance.T($"准备安装 ({rawList.Count})...", $"Preparing install ({rawList.Count})..."), cancellable: true, indeterminate: true);
+        int ok = 0, fail = 0;
+        bool canceled = false;
+        string lastMsg = "";
+        var installedIds = new List<string>();
+        var progress = new Progress<string>(Log);
+        try
+        {
+            List<string> list;
+            if (!offline && CurrentSession.UsesSteamWorkshop && (expandCollections || resolveDependencies))
+            {
+                var allInstalledSet = Mods.Select(m => m.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var enabledSet = Mods.Where(m => m.IsEnabled).Select(m => m.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var depResult = await SteamDependencyService.ExpandTargetsAndDependenciesAsync(
+                    rawList,
+                    expandCollections,
+                    allInstalledSet,
+                    enabledSet,
+                    progress,
+                    WorkshopMetaCacheService.UpsertRange,
+                    ct);
+
+                foreach (var enableId in depResult.DisabledDependenciesToEnable)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var sessSnap = CurrentSession;
+                        await Task.Run(() => ModManagerService.SetModEnabled(sessSnap, enableId, true, ForceWhenRunning, progress), ct);
+                        installedIds.Add(enableId);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"[Warning] Failed to auto-enable dependency {enableId}: {ex.Message}");
+                    }
+                }
+
+                list = depResult.OrderedInstallTargets;
+            }
+            else
+            {
+                list = rawList;
+            }
+
+            if (list.Count == 0)
+            {
+                var emptyMsg = Loc.Instance.T("合集未包含可安装的 Mod", "Collection contains no mods");
+                PushToast(ToastKind.Warning, Loc.Instance.DlTabCollections, emptyMsg);
+                return (false, emptyMsg);
+            }
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var t = list[i];
+                var shortLabel = File.Exists(t) || Directory.Exists(t) ? Path.GetFileName(t) : t;
+                if (list.Count > 1)
+                    UpdateBusyProgress(i + 1, list.Count, Loc.Instance.T($"正在安装：{shortLabel}", $"Installing: {shortLabel}"));
+                else
+                    BusyStatusText = Loc.Instance.T($"正在安装：{shortLabel}", $"Installing: {shortLabel}");
+
+                try
+                {
+                    var (updated, installedModId, title) = await ModManagerService.InstallAsync(CurrentSession, t, offline, ForceWhenRunning, null, null, progress, ct);
+                    CurrentSession = updated;
+                    installedIds.Add(installedModId);
+                    lastMsg = title;
+                    ok++;
+                }
+                catch (OperationCanceledException)
+                {
+                    canceled = true;
+                    Log($"[已取消] 安装已中止: {shortLabel}");
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    lastMsg = ex.Message;
+                    Log($"[Error] {t}: {ex.Message}");
+                    PushToast(ToastKind.Error, shortLabel, ex.Message);
+                    fail++;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            canceled = true;
+            Log("[已取消] 安装任务已中止。");
+        }
+        finally
+        {
+            EndBusyTask(taskId);
+            _busyOpGate.Release();
+        }
+
+        if (CurrentSession is not null && installedIds.Count > 0)
+            ModInstanceService.UpdateActiveEnabledDelta(CurrentSession.GameRootDir, CurrentSession.WorkshopAppId, installedIds, null);
+
+        await RefreshWorkspaceAsync();
+        if (canceled)
+        {
+            var summary = ok > 0
+                ? Loc.Instance.T($"已取消（已完成 {ok} 个）", $"Canceled ({ok} completed)")
+                : Loc.Instance.T("已取消", "Canceled");
+            PushToast(ToastKind.Warning, Loc.Instance.T("安装已取消", "Install Canceled"), summary);
+            return (false, summary);
+        }
+
+        if (ok > 0) PushToast(ToastKind.Success, Loc.Instance.T("安装完成", "Installed"), $"{ok} OK" + (fail > 0 ? $", {fail} failed" : ""));
+        return (fail == 0, ok == 1 && fail == 0 ? lastMsg : $"{ok} OK, {fail} failed");
+    }
+
 
     private static string ResolveUnrealNexusUrl(GameSession s) => UnrealPaksDetector.ResolveNexusUrl(s);
 
-    private void OpenDownloadWindow(string? initialUrl)
-    {
-        var lang = UiSettings.Load().SteamLanguageParam;
-        string targetUrl;
-        if (!string.IsNullOrWhiteSpace(initialUrl))
-            targetUrl = initialUrl;
-        else if (CurrentSession?.ThunderstoreCommunity is { Length: > 0 } tsComm)
-            targetUrl = $"https://thunderstore.io/c/{tsComm}/";
-        else if (CurrentSession?.IsUnreal == true)
-            targetUrl = ResolveUnrealNexusUrl(CurrentSession);
-        else if (CurrentSession?.IsStardew == true)
-            targetUrl = "https://www.nexusmods.com/games/stardewvalley/mods";
-        else if (CurrentSession is not null && CurrentSession.UsesSteamWorkshop && CurrentSession.WorkshopAppId != "0")
-            targetUrl = string.Format(AppConstants.WorkshopAppUrlFormat, CurrentSession.WorkshopAppId, lang);
-        else
-            targetUrl = string.Format(AppConstants.WorkshopRootUrlFormat, lang);
+        IReadOnlyList<InstalledModRow> IModWorkspaceHost.InstalledMods => Mods;
+    IReadOnlyList<CachedModRow> IModWorkspaceHost.CachedMods => CachedMods;
+    void IModWorkspaceHost.OpenModFolder(string? path) => OpenFolder(path);
+    void IModWorkspaceHost.Notify(ToastKind kind, string title, string message) => PushToast(kind, title, message);
+
+    public void OpenCollectionInManager(string collectionId)
+    {
+        var lang = UiSettings.Load().SteamLanguageParam;
+        var fallbackUrl = string.Format(AppConstants.WorkshopItemUrlFormat, collectionId, lang);
+        if (_downloadWindow is { IsLoaded: true })
+        {
+            _downloadWindow.Activate();
+            _downloadWindow.OpenCollection(collectionId);
+            return;
+        }
+        _downloadWindow = new DownloadModWindow(this, fallbackUrl) { Owner = Application.Current.MainWindow };
+        _downloadWindow.Closed += (_, _) => _downloadWindow = null;
+        _downloadWindow.Show();
+        _downloadWindow.OpenCollection(collectionId);
+    }
+
+    private void OpenDownloadWindow(string? initialUrl)
+    {
+        if (!string.IsNullOrWhiteSpace(initialUrl))
+        {
+            var browser = new WebBrowserWindow(this, initialUrl);
+            browser.Show();
+            return;
+        }
+
+        var lang = UiSettings.Load().SteamLanguageParam;
+        string targetUrl;
+        if (CurrentSession?.ThunderstoreCommunity is { Length: > 0 } tsComm)
+            targetUrl = $"https://thunderstore.io/c/{tsComm}/";
+        else if (CurrentSession?.IsUnreal == true)
+            targetUrl = ResolveUnrealNexusUrl(CurrentSession);
+        else if (CurrentSession?.IsStardew == true)
+            targetUrl = "https://www.nexusmods.com/games/stardewvalley/mods";
+        else if (CurrentSession is not null && CurrentSession.UsesSteamWorkshop && CurrentSession.WorkshopAppId != "0")
+            targetUrl = string.Format(AppConstants.WorkshopAppUrlFormat, CurrentSession.WorkshopAppId, lang);
+        else
+            targetUrl = string.Format(AppConstants.WorkshopRootUrlFormat, lang);
+
+        if (_downloadWindow is { IsLoaded: true }) { if (_downloadWindow.WindowState == WindowState.Minimized) _downloadWindow.WindowState = WindowState.Normal; _downloadWindow.Activate(); return; }
+        _downloadWindow = new DownloadModWindow(this, targetUrl);
+        _downloadWindow.Closed += (_, _) => _downloadWindow = null;
+        _downloadWindow.Show();
+    }
+
+        private async Task TranslateSelectedModAsync()
+    {
+        var mod = SelectedMod;
+        if (mod is null) return;
+        if (!string.IsNullOrWhiteSpace(mod.TranslatedDescription)) { mod.ShowTranslated = !mod.ShowTranslated; return; }
+        var (taskId, ct) = BeginBusyTask(Loc.Instance.T($"正在翻译：{mod.Title}", $"Translating: {mod.Title}"), cancellable: true, indeterminate: true);
+        try
+        {
+            mod.TranslatedDescription = await TextTranslatorService.TranslateAsync(mod.OriginalDescription, UiSettings.Load().TranslateTargetCode, ct);
+            mod.ShowTranslated = true;
+        }
+        catch (OperationCanceledException)
+        {
+            Log($"[已取消] 翻译已中止: {mod.Title}");
+        }
+        catch (Exception ex) { PushToast(ToastKind.Warning, "Translate", ex.Message); }
+        finally { EndBusyTask(taskId); }
+    }
 
-        if (_downloadWindow is { IsLoaded: true }) { _downloadWindow.Activate(); _downloadWindow.NavigateWorkshop(targetUrl); return; }
-        _downloadWindow = new DownloadModWindow(this, targetUrl) { Owner = Application.Current.MainWindow };
-        _downloadWindow.Closed += (_, _) => _downloadWindow = null;
-        _downloadWindow.Show();
-    }
-
-    private async Task TranslateSelectedModAsync()
-    {
-        var mod = SelectedMod;
-        if (mod is null) return;
-        if (!string.IsNullOrWhiteSpace(mod.TranslatedDescription)) { mod.ShowTranslated = !mod.ShowTranslated; return; }
-        SetBusy(true, $"Translating {mod.Title}...");
-        try { mod.TranslatedDescription = await TextTranslatorService.TranslateAsync(mod.OriginalDescription, UiSettings.Load().TranslateTargetCode); mod.ShowTranslated = true; }
-        catch (Exception ex) { PushToast(ToastKind.Warning, "Translate", ex.Message); }
-        finally { SetBusy(false, Loc.Instance.StatusReady); }
-    }
 
     private void ShowFullDescription()
     {
@@ -811,10 +1196,36 @@ public sealed class MainViewModel : ObservableObject
         BusyStatusText = Loc.Instance.StatusReady;
         UpdateRunningProcessStatus();
         OnPropertyChanged(nameof(ModsHeaderSummary));
+        OnPropertyChanged(nameof(FilterUpdatesLabel));
+        OnPropertyChanged(nameof(CompatTargetLabel));
+        OnPropertyChanged(nameof(EmptyNoGameTitle));
+        OnPropertyChanged(nameof(EmptyNoGameHint));
+        OnPropertyChanged(nameof(EmptyNoModsTitle));
+        OnPropertyChanged(nameof(EmptyNoModsHint));
+        OnPropertyChanged(nameof(EmptyNoMatchTitle));
+        OnPropertyChanged(nameof(EmptyClearFilterLabel));
+        OnPropertyChanged(nameof(CancelTaskButtonText));
         foreach (var m in Mods) m.RefreshLocalizedText();
     }
 
-    private void SaveSettings()
+    private void AutoSaveSettings()
+    {
+        if (_isLoadingSettings) return;
+        SaveSettingsCore(showToast: false);
+        _ = FlashSavedBadgeAsync();
+    }
+
+    private async Task FlashSavedBadgeAsync()
+    {
+        int ver = Interlocked.Increment(ref _savedBadgeVersion);
+        SettingsSavedBadge = Loc.Instance.T("已自动保存 ✓", "Saved ✓");
+        try { await Task.Delay(2000); } catch { }
+        if (ver == _savedBadgeVersion) SettingsSavedBadge = "";
+    }
+
+    private void SaveSettings() => SaveSettingsCore(showToast: true);
+
+    private void SaveSettingsCore(bool showToast)
     {
         var old = GamePaths.LoadConfig();
         GamePaths.SaveConfig(new AppConfig(CurrentSession?.GameRootDir ?? old.GameRootPath, string.IsNullOrWhiteSpace(SteamCmdPath) ? null : SteamCmdPath.Trim()));
@@ -832,7 +1243,7 @@ public sealed class MainViewModel : ObservableObject
 
         if (!string.IsNullOrWhiteSpace(s.DefaultCompatGameVersion)) CompatGameVer = s.DefaultCompatGameVersion;
         RefreshSteamCmdStatus();
-        PushToast(ToastKind.Success, Loc.Instance.BtnSaveSettings, "OK");
+        if (showToast) PushToast(ToastKind.Success, Loc.Instance.BtnSaveSettings, "OK");
     }
 
     private void RefreshSteamCmdStatus() => SteamCmdStatus = WorkshopApiExtensions.GetSteamCmdExePath() ?? "Auto-download on first use";
@@ -891,7 +1302,7 @@ public sealed class MainViewModel : ObservableObject
     private void Log(string msg)
     {
         var line = $"[{DateTime.Now:HH:mm:ss}] {msg}";
-        Application.Current?.Dispatcher.Invoke(() => { ConsoleLogs.Add(line); if (ConsoleLogs.Count > 500) ConsoleLogs.RemoveAt(0); });
+        var disp = Application.Current?.Dispatcher; if (disp is null || disp.HasShutdownStarted) return; disp.BeginInvoke(() => { ConsoleLogs.Add(line); if (ConsoleLogs.Count > 500) ConsoleLogs.RemoveAt(0); });
     }
 
     public async void PushToast(ToastKind kind, string title, string message)
@@ -899,10 +1310,369 @@ public sealed class MainViewModel : ObservableObject
         try
         {
             var toast = new ToastMessage { Kind = kind, Title = title, Message = message };
-            Application.Current?.Dispatcher.Invoke(() => Toasts.Add(toast));
-            await Task.Delay(3500);
-            Application.Current?.Dispatcher.Invoke(() => Toasts.Remove(toast));
+            Application.Current?.Dispatcher.Invoke(() =>
+            {
+                while (Toasts.Count >= 4) Toasts.RemoveAt(0);
+                Toasts.Add(toast);
+            });
+
+            int waitMs = kind is ToastKind.Error or ToastKind.Warning ? 4500 : 3200;
+            await Task.Delay(waitMs);
+
+            // Pause auto-dismiss while user hovers the toast
+            for (int i = 0; i < 40 && toast.IsHovered; i++)
+                await Task.Delay(300);
+
+            var disp = Application.Current?.Dispatcher; if (disp is not null && !disp.HasShutdownStarted) disp.BeginInvoke(() => Toasts.Remove(toast));
         }
         catch { }
+    }
+
+    // ==================== Multi-Instance / Modpacks (Prism-style) ====================
+
+    private void RebuildInstancesView(GameSession session)
+    {
+        var prevSelectedId = SelectedInstance?.Id;
+        var enabledNow = Mods.Where(m => m.IsEnabled).Select(m => m.ModId).ToList();
+        var store = ModInstanceService.LoadOrInitialize(
+            session.GameRootDir,
+            session.WorkshopAppId,
+            enabledNow,
+            Loc.Instance.T("默认实例", "Default"));
+
+        var installedById = Mods.ToDictionary(m => m.ModId, m => m, StringComparer.OrdinalIgnoreCase);
+        var metaCache = WorkshopMetaCacheService.GetSnapshot();
+
+        Instances.Clear();
+        InstanceCardRow? activeRow = null;
+        foreach (var profile in store.Instances)
+        {
+            bool isActive = profile.Id.Equals(store.ActiveInstanceId, StringComparison.OrdinalIgnoreCase);
+            int missing = 0;
+            int installed = 0;
+            var missingWs = new List<string>();
+            var previews = new List<InstanceModPreviewItem>();
+
+            foreach (var mid in profile.EnabledModIds)
+            {
+                bool hasLocal = installedById.TryGetValue(mid, out var modRow);
+                if (hasLocal) installed++;
+                else
+                {
+                    missing++;
+                    if ((session.UsesSteamWorkshop && mid.All(char.IsDigit) && mid.Length >= 5) || (session.IsBepInEx && ThunderstoreService.TryParsePackageTarget(mid, out _, out _))) missingWs.Add(mid);
+                }
+
+                string title = modRow?.Title ?? (metaCache.TryGetValue(mid, out var cm) ? cm.Title : mid);
+                previews.Add(new InstanceModPreviewItem
+                {
+                    ModId = mid,
+                    Title = title,
+                    IsInstalled = hasLocal,
+                    IsWorkshopId = session.UsesSteamWorkshop && mid.All(char.IsDigit) && mid.Length >= 5
+                });
+            }
+
+            ImageSource? thumb = null;
+            if (!string.IsNullOrWhiteSpace(profile.SourceCollectionId))
+                thumb = ThumbnailCacheService.TryLoadCached(profile.SourceCollectionId);
+
+            var card = new InstanceCardRow
+            {
+                Profile = profile,
+                IsActive = isActive,
+                InstalledCount = installed,
+                MissingCount = missing,
+                MissingWorkshopIds = missingWs,
+                PreviewItems = previews,
+                Thumbnail = thumb
+            };
+            Instances.Add(card);
+            if (isActive) activeRow = card;
+
+            if (thumb is null && !string.IsNullOrWhiteSpace(profile.SourceCollectionId) && !string.IsNullOrWhiteSpace(profile.CoverUrl))
+                _ = HydrateInstanceCoverAsync(card, profile.SourceCollectionId, profile.CoverUrl);
+        }
+
+        ActiveInstance = activeRow;
+        SelectedInstance = Instances.FirstOrDefault(i => i.Id.Equals(prevSelectedId, StringComparison.OrdinalIgnoreCase)) ?? activeRow;
+    }
+
+    private static async Task HydrateInstanceCoverAsync(InstanceCardRow card, string colId, string url)
+    {
+        try
+        {
+            var thumb = await ThumbnailCacheService.GetOrDownloadAsync(colId, url);
+            if (thumb is not null)
+                await Application.Current.Dispatcher.InvokeAsync(() => card.Thumbnail = thumb);
+        }
+        catch { }
+    }
+
+    private async Task CreateNewInstanceAsync()
+    {
+        if (CurrentSession is null) return;
+        var win = new NewInstanceWindow(Instances.ToList(), EnabledCount, CurrentSession.UsesSteamWorkshop)
+        {
+            Owner = Application.Current.MainWindow
+        };
+        if (win.ShowDialog() != true) return;
+
+        var modIds = win.ResultCloneFromCurrent
+            ? Mods.Where(m => m.IsEnabled).Select(m => m.ModId).ToList()
+            : win.ResultModIds;
+
+        var created = ModInstanceService.CreateInstance(
+            CurrentSession.GameRootDir,
+            CurrentSession.WorkshopAppId,
+            Mods.Where(m => m.IsEnabled).Select(m => m.ModId),
+            win.ResultName,
+            win.ResultNotes,
+            win.ResultCollectionId,
+            win.ResultCoverUrl,
+            modIds,
+            setAsActive: false);
+
+        await RefreshWorkspaceAsync();
+        var createdRow = Instances.FirstOrDefault(i => i.Id == created.Id);
+        if (createdRow is not null)
+        {
+            SelectedInstance = createdRow;
+            await SwitchToInstanceAsync(createdRow, launchAfter: false);
+
+            if (win.ResultAutoInstallMissing && createdRow.MissingWorkshopIds.Count > 0)
+                await InstallBatchAsync(createdRow.MissingWorkshopIds, offline: false, expandCollections: false);
+        }
+    }
+
+        public async Task<bool> SwitchToInstanceAsync(InstanceCardRow target, bool launchAfter)
+    {
+        if (CurrentSession is null) return false;
+        var session = CurrentSession;
+
+        if (target.IsActive)
+        {
+            if (launchAfter) LaunchGame();
+            return true;
+        }
+
+        try { ModManagerService.EnsureGameNotRunning(session, ForceWhenRunning, new Progress<string>(Log)); }
+        catch (Exception ex) { PushToast(ToastKind.Error, target.Name, ex.Message); return false; }
+
+        if (!await _busyOpGate.WaitAsync(0)) return false;
+
+        var targetSet = target.Profile.EnabledModIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var currentMods = ModManagerService.GetInstalledMods(session);
+        var toDisable = currentMods.Where(m => m.IsEnabled && !targetSet.Contains(m.ModId)).ToList();
+        var toEnable = currentMods.Where(m => !m.IsEnabled && targetSet.Contains(m.ModId)).ToList();
+        int totalOps = toDisable.Count + toEnable.Count;
+
+        var (taskId, _) = BeginBusyTask(
+            Loc.Instance.T($"正在切换实例：{target.Name}", $"Switching to: {target.Name}"),
+            cancellable: false,
+            indeterminate: totalOps == 0);
+
+        var progress = new Progress<string>(Log);
+        try
+        {
+            await Task.Run(() =>
+            {
+                int done = 0;
+                foreach (var m in toDisable)
+                {
+                    done++;
+                    Application.Current?.Dispatcher.Invoke(() =>
+                        UpdateBusyProgress(done, totalOps, Loc.Instance.T($"禁用：{m.Title}", $"Disabling: {m.Title}")));
+                    ModManagerService.SetModEnabled(session, m.ModId, false, ForceWhenRunning, progress);
+                }
+
+                foreach (var m in toEnable)
+                {
+                    done++;
+                    Application.Current?.Dispatcher.Invoke(() =>
+                        UpdateBusyProgress(done, totalOps, Loc.Instance.T($"启用：{m.Title}", $"Enabling: {m.Title}")));
+                    ModManagerService.SetModEnabled(session, m.ModId, true, ForceWhenRunning, progress);
+                }
+            });
+
+            ModInstanceService.SetActiveInstanceId(session.GameRootDir, session.WorkshopAppId, target.Id);
+        }
+        catch (Exception ex)
+        {
+            PushToast(ToastKind.Error, target.Name, ex.Message);
+            await RefreshWorkspaceAsync();
+            return false;
+        }
+        finally
+        {
+            EndBusyTask(taskId);
+            _busyOpGate.Release();
+        }
+
+        await RefreshWorkspaceAsync();
+        var msg = Loc.Instance.T(
+            $"已切换至「{target.Name}」（启用 {toEnable.Count}，停用 {toDisable.Count}）",
+            $"Activated '{target.Name}' (+{toEnable.Count}, -{toDisable.Count})");
+        PushToast(ToastKind.Success, Loc.Instance.InstTitle, msg);
+        Log($"[实例] {msg}");
+
+        if (launchAfter) LaunchGame();
+        return true;
+    }
+
+
+    private async Task OpenSelectedInstanceInModsAsync()
+    {
+        if (SelectedInstance is null) return;
+        if (!SelectedInstance.IsActive)
+            await SwitchToInstanceAsync(SelectedInstance, launchAfter: false);
+        ActivePage = AppPage.Mods;
+    }
+
+    private void DuplicateSelectedInstance()
+    {
+        if (CurrentSession is null || SelectedInstance is null) return;
+        var (ok, name, notes) = DarkInputDialog.Show(
+            Application.Current.MainWindow,
+            Loc.Instance.InstBtnDuplicate,
+            Loc.Instance.T("新实例名称：", "New instance name:"),
+            $"{SelectedInstance.Name} (Copy)",
+            SelectedInstance.Notes);
+        if (!ok) return;
+
+        ModInstanceService.CreateInstance(
+            CurrentSession.GameRootDir,
+            CurrentSession.WorkshopAppId,
+            Mods.Where(m => m.IsEnabled).Select(m => m.ModId),
+            name,
+            notes,
+            SelectedInstance.SourceCollectionId,
+            SelectedInstance.Profile.CoverUrl,
+            SelectedInstance.Profile.EnabledModIds,
+            setAsActive: false);
+        RefreshWorkspace();
+    }
+
+    private void RenameSelectedInstance()
+    {
+        if (CurrentSession is null || SelectedInstance is null) return;
+        var (ok, name, notes) = DarkInputDialog.Show(
+            Application.Current.MainWindow,
+            Loc.Instance.InstBtnRename,
+            Loc.Instance.T("修改实例名称：", "Rename instance:"),
+            SelectedInstance.Name,
+            SelectedInstance.Notes);
+        if (!ok) return;
+
+        ModInstanceService.RenameInstance(CurrentSession.GameRootDir, CurrentSession.WorkshopAppId, SelectedInstance.Id, name, notes);
+        RefreshWorkspace();
+    }
+
+    private void DeleteSelectedInstance()
+    {
+        if (CurrentSession is null || SelectedInstance is null || Instances.Count <= 1) return;
+        var target = SelectedInstance;
+        if (!DarkConfirmDialog.Show(
+                Application.Current.MainWindow,
+                Loc.Instance.BtnDelete,
+                Loc.Instance.T($"确定删除实例「{target.Name}」？\n（仅删除整合包方案记录，不会删除磁盘上的 Mod 文件）",
+                    $"Delete instance '{target.Name}'?\n(Only removes the profile; mod files on disk are kept.)"),
+                Loc.Instance.BtnDelete,
+                Loc.Instance.T("取消", "Cancel"),
+                isDanger: true))
+            return;
+
+        if (target.IsActive)
+        {
+            var next = Instances.FirstOrDefault(i => i.Id != target.Id);
+            if (next is not null) _ = DeleteAfterSwitchAsync(target, next);
+            return;
+        }
+
+        ModInstanceService.DeleteInstance(CurrentSession.GameRootDir, CurrentSession.WorkshopAppId, target.Id);
+        RefreshWorkspace();
+    }
+
+    private async Task DeleteAfterSwitchAsync(InstanceCardRow toDelete, InstanceCardRow fallback)
+    {
+        await SwitchToInstanceAsync(fallback, launchAfter: false);
+        if (CurrentSession is not null)
+        {
+            ModInstanceService.DeleteInstance(CurrentSession.GameRootDir, CurrentSession.WorkshopAppId, toDelete.Id);
+            await RefreshWorkspaceAsync();
+        }
+    }
+
+    private async Task InstallMissingInstanceModsAsync()
+    {
+        if (SelectedInstance is null || SelectedInstance.MissingWorkshopIds.Count == 0) return;
+        var missing = SelectedInstance.MissingWorkshopIds.ToList();
+        if (!SelectedInstance.IsActive)
+            await SwitchToInstanceAsync(SelectedInstance, launchAfter: false);
+        await InstallBatchAsync(missing, offline: false, expandCollections: false);
+    }
+
+    private void ExportSelectedInstance()
+    {
+        if (CurrentSession is null || SelectedInstance is null) return;
+        var titles = SelectedInstance.PreviewItems.ToDictionary(p => p.ModId, p => p.Title, StringComparer.OrdinalIgnoreCase);
+        var json = ModInstanceService.ExportInstanceJson(SelectedInstance.Profile, CurrentSession.WorkshopAppId, titles);
+
+        var safeName = FileOps.SanitizeFileName(SelectedInstance.Name);
+        var dlg = new SaveFileDialog
+        {
+            FileName = $"{safeName}.modpack.json",
+            Filter = "Modpack JSON (*.json)|*.json|All (*.*)|*.*"
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        File.WriteAllText(dlg.FileName, json, new UTF8Encoding(false));
+        PushToast(ToastKind.Success, Loc.Instance.InstBtnExport, Path.GetFileName(dlg.FileName));
+    }
+
+    private async Task ImportInstanceAsync()
+    {
+        if (CurrentSession is null) return;
+        var dlg = new OpenFileDialog { Filter = "Modpack JSON (*.json)|*.json|All (*.*)|*.*" };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            var spec = ModInstanceService.ImportInstanceJson(File.ReadAllText(dlg.FileName, Encoding.UTF8));
+            var created = ModInstanceService.CreateInstance(
+                CurrentSession.GameRootDir,
+                CurrentSession.WorkshopAppId,
+                Mods.Where(m => m.IsEnabled).Select(m => m.ModId),
+                spec.Name,
+                spec.Notes,
+                spec.SourceCollectionId,
+                coverUrl: null,
+                spec.ModIds,
+                setAsActive: false);
+
+            await RefreshWorkspaceAsync();
+            var row = Instances.FirstOrDefault(i => i.Id == created.Id);
+            if (row is not null)
+            {
+                SelectedInstance = row;
+                await SwitchToInstanceAsync(row, launchAfter: false);
+                if (row.MissingWorkshopIds.Count > 0 &&
+                    DarkConfirmDialog.Show(
+                        Application.Current.MainWindow,
+                        Loc.Instance.InstBtnImport,
+                        Loc.Instance.T($"实例「{row.Name}」已导入，发现 {row.MissingWorkshopIds.Count} 个本地未安装的工坊 Mod，是否立即下载安装？",
+                            $"Imported '{row.Name}'. {row.MissingWorkshopIds.Count} Workshop mod(s) are missing locally. Download now?"),
+                        Loc.Instance.T("立即下载", "Download"),
+                        Loc.Instance.T("稍后", "Later"),
+                        isDanger: false))
+                {
+                    await InstallBatchAsync(row.MissingWorkshopIds, offline: false, expandCollections: false);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            PushToast(ToastKind.Error, Loc.Instance.InstBtnImport, ex.Message);
+        }
     }
 }

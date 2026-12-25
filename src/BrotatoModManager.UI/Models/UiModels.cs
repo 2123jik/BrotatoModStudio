@@ -13,6 +13,8 @@ public sealed class ToastMessage
     public ToastKind Kind { get; init; }
     public string Title { get; init; } = "";
     public string Message { get; init; } = "";
+    public bool IsHovered { get; set; }
+    public bool IsActionableError => Kind is ToastKind.Error or ToastKind.Warning;
 }
 
 public sealed class GameProfileItem
@@ -54,7 +56,18 @@ public sealed class InstalledModRow : ObservableObject
     public string TimeUpdatedText => TimeUpdated > 0
         ? DateTimeOffset.FromUnixTimeSeconds(TimeUpdated).ToLocalTime().ToString("yyyy/M/d")
         : "-";
-    public bool IsWorkshopId => Info.ModId.All(char.IsDigit) && Info.ModId.Length >= 5 && !Info.ModId.StartsWith("19");
+    public bool IsWorkshopId
+    {
+        get
+        {
+            if (Info.SourceOverride is not null && !Info.SourceOverride.Equals("Workshop", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!Info.ModId.All(char.IsDigit) || Info.ModId.Length < 5) return false;
+            if (long.TryParse(Info.ModId, out var num) && num is >= 1_900_000_000 and <= 1_999_999_999)
+                return WorkshopMetaCacheService.LoadAll().ContainsKey(Info.ModId);
+            return true;
+        }
+    }
     public string SourceLabel => Info.SourceOverride ?? (IsWorkshopId ? "Workshop" : "Local");
 
     public bool HasWs => Info.HasWsFiles;
@@ -259,4 +272,151 @@ public sealed class DiagnosticRow
         DiagSeverity.Error => Loc.Instance.T("异常", "ERR"),
         _ => Loc.Instance.T("提示", "INFO")
     };
+}
+
+public sealed class CollectionSummaryRow : ObservableObject
+{
+    private ImageSource? _thumbnail;
+
+    public required WorkshopCollectionSummary Summary { get; init; }
+    public string CollectionId => Summary.CollectionId;
+    public string Title => Summary.Title;
+    public string? Author => Summary.Author;
+    public string? PreviewUrl => Summary.PreviewUrl;
+    public long Subscriptions => Summary.Subscriptions;
+
+    public int ModCount => Summary.ModCount;
+
+    public string MetaLine
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (ModCount > 0) parts.Add($"{ModCount} {Loc.Instance.T("个 Mod", "mods")}");
+            if (Subscriptions > 0) parts.Add($"{Subscriptions:N0} {Loc.Instance.T("订阅", "subs")}");
+            if (parts.Count == 0) parts.Add($"ID: {CollectionId}");
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public string ShortDescription
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(Summary.Description)) return "";
+            var oneLine = Regex.Replace(TextTranslatorService.CleanSteamBbCode(Summary.Description), @"[\r\n\t]+", " ");
+            oneLine = Regex.Replace(oneLine, @"\s{2,}", " ").Trim();
+            return oneLine.Length > 90 ? oneLine[..90] + "..." : oneLine;
+        }
+    }
+
+    public ImageSource? Thumbnail { get => _thumbnail; set => SetProperty(ref _thumbnail, value); }
+}
+
+public sealed class CollectionModRow : ObservableObject
+{
+    private bool _isChecked;
+    private bool _isInstalled;
+    private ImageSource? _thumbnail;
+
+    public required string ModId { get; init; }
+    public string Title { get; init; } = "";
+    public string Description { get; init; } = "";
+    public long FileSize { get; init; }
+    public string? PreviewUrl { get; init; }
+    public bool IsUnavailable { get; init; }
+    public string UnavailableBadge { get; init; } = "";
+
+    public string SizeText
+    {
+        get
+        {
+            if (IsUnavailable || FileSize <= 0) return "-";
+            string[] units = { "B", "KB", "MB", "GB" };
+            double size = FileSize;
+            int idx = 0;
+            while (size >= 1024 && idx < units.Length - 1) { size /= 1024; idx++; }
+            return $"{size:F2} {units[idx]}";
+        }
+    }
+
+    public string ShortDescription
+    {
+        get
+        {
+            if (IsUnavailable)
+                return Loc.Instance.T($"ID: {ModId} · 已被作者删除、隐藏或设为私密，无法下载", $"ID: {ModId} · Removed, hidden, or private on Steam");
+            if (string.IsNullOrWhiteSpace(Description)) return $"ID: {ModId}";
+            var oneLine = Regex.Replace(TextTranslatorService.CleanSteamBbCode(Description), @"[\r\n\t]+", " ");
+            oneLine = Regex.Replace(oneLine, @"\s{2,}", " ").Trim();
+            return oneLine.Length > 100 ? oneLine[..100] + "..." : oneLine;
+        }
+    }
+
+    public bool IsInstalled { get => _isInstalled; set => SetProperty(ref _isInstalled, value); }
+    public bool IsChecked { get => _isChecked; set => SetProperty(ref _isChecked, value); }
+    public ImageSource? Thumbnail { get => _thumbnail; set => SetProperty(ref _thumbnail, value); }
+}
+
+public sealed class UploadModRow : ObservableObject
+{
+    private bool _isChecked;
+    private bool _alreadyInCollection;
+
+    public required string ModId { get; init; }
+    public string Title { get; init; } = "";
+    public bool IsEnabled { get; init; }
+    public string StatusBadge => IsEnabled ? Loc.Instance.FilterEnabled : Loc.Instance.FilterDisabled;
+    public string AlreadyBadge => Loc.Instance.T("[已在合集中]", "[In Collection]");
+
+    public bool AlreadyInCollection { get => _alreadyInCollection; set => SetProperty(ref _alreadyInCollection, value); }
+    public bool IsChecked { get => _isChecked; set => SetProperty(ref _isChecked, value); }
+}
+
+public sealed class InstanceModPreviewItem
+{
+    public required string ModId { get; init; }
+    public required string Title { get; init; }
+    public bool IsInstalled { get; init; }
+    public bool IsWorkshopId { get; init; }
+    public string StateBadge => IsInstalled
+        ? Loc.Instance.T("已安装", "Ready")
+        : Loc.Instance.T("缺失", "Missing");
+}
+
+public sealed class InstanceCardRow : ObservableObject
+{
+    private ImageSource? _thumbnail;
+
+    public required ModInstanceProfile Profile { get; init; }
+    public bool IsActive { get; init; }
+    public int MissingCount { get; init; }
+    public int InstalledCount { get; init; }
+    public List<string> MissingWorkshopIds { get; init; } = new();
+    public List<InstanceModPreviewItem> PreviewItems { get; init; } = new();
+
+    public string Id => Profile.Id;
+    public string Name => Profile.Name;
+    public string Notes => Profile.Notes;
+    public string? SourceCollectionId => Profile.SourceCollectionId;
+    public int ModCount => Profile.EnabledModIds.Count;
+    public bool HasMissing => MissingCount > 0;
+    public bool HasMissingWorkshop => MissingWorkshopIds.Count > 0;
+    public string InstallMissingLabel => $"{Loc.Instance.InstBtnInstallMissing} ({MissingWorkshopIds.Count})";
+
+    public string SummaryLine => MissingCount > 0
+        ? Loc.Instance.T($"{ModCount} 个 Mod · 缺 {MissingCount}", $"{ModCount} mods · {MissingCount} missing")
+        : Loc.Instance.T($"{ModCount} 个 Mod", $"{ModCount} mod(s)");
+
+    public string SourceBadge => !string.IsNullOrWhiteSpace(SourceCollectionId)
+        ? $"Steam 合集 #{SourceCollectionId}"
+        : Loc.Instance.T("本地实例", "Local Instance");
+
+    public string UpdatedText => Profile.UpdatedAt > 0
+        ? DateTimeOffset.FromUnixTimeSeconds(Profile.UpdatedAt).ToLocalTime().ToString("yyyy/M/d HH:mm")
+        : "-";
+
+    public ImageSource? Thumbnail { get => _thumbnail; set => SetProperty(ref _thumbnail, value); }
+
+    public override string ToString() => $"{Name} ({ModCount})";
 }

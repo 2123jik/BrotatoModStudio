@@ -1,3 +1,4 @@
+using BrotatoModManager.UI.Models;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -43,6 +44,18 @@ public partial class MainWindow : Window
         };
     }
 
+    public string ToastViewLogsLabel => Loc.Instance.T("查看日志", "View Logs");
+
+    private void Toast_MouseEnter(object sender, MouseEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is ToastMessage t) t.IsHovered = true;
+    }
+
+    private void Toast_MouseLeave(object sender, MouseEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is ToastMessage t) t.IsHovered = false;
+    }
+
     private void Splitter_DragCompleted(object sender, DragCompletedEventArgs e) => SaveCurrentLayout();
 
     private void SaveCurrentLayout()
@@ -53,7 +66,19 @@ public partial class MainWindow : Window
         _layout.Save();
     }
 
-    private void Window_Closing(object? sender, CancelEventArgs e) => SaveCurrentLayout();
+        private void Window_Closing(object? sender, CancelEventArgs e)
+    {
+        _vm.Dispose();
+        SaveCurrentLayout();
+        if (Application.Current is not null)
+        {
+            foreach (Window w in Application.Current.Windows.OfType<Window>().ToList())
+            {
+                if (w != this)
+                    try { w.Close(); } catch { }
+            }
+        }
+    }
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {

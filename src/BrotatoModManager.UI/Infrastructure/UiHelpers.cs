@@ -211,6 +211,51 @@ public static class WorkshopMetaCacheService
     }
 }
 
+public static class RecentCollectionsCacheService
+{
+    private static readonly object Sync = new();
+
+    private static string CacheFile => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "BrotatoModCli", "cache", "recent_collections.json");
+
+    public static List<WorkshopCollectionSummary> LoadAll()
+    {
+        lock (Sync)
+        {
+            if (!File.Exists(CacheFile)) return new List<WorkshopCollectionSummary>();
+            try
+            {
+                return JsonSerializer.Deserialize<List<WorkshopCollectionSummary>>(File.ReadAllText(CacheFile))
+                       ?? new List<WorkshopCollectionSummary>();
+            }
+            catch { return new List<WorkshopCollectionSummary>(); }
+        }
+    }
+
+    public static void Upsert(WorkshopCollectionSummary item)
+    {
+        lock (Sync)
+        {
+            var list = LoadAll();
+            list.RemoveAll(x => x.CollectionId.Equals(item.CollectionId, StringComparison.OrdinalIgnoreCase));
+            list.Insert(0, item);
+            if (list.Count > 24) list = list.Take(24).ToList();
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(CacheFile)!);
+                var json = JsonSerializer.Serialize(list, new JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                });
+                File.WriteAllText(CacheFile, json, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+    }
+}
+
 public static partial class TextTranslatorService
 {
     private static HttpClient Http => SharedHttp.Quick;
