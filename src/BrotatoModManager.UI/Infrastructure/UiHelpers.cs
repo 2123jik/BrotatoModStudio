@@ -363,8 +363,82 @@ public static partial class TextTranslatorService
         return s.Trim();
     }
 
+    public static async Task<string> TranslateWithAiAsync(string text, string targetLang, UiSettings settings, CancellationToken ct = default)
+    {
+        var baseUrl = settings.AiTranslateBaseUrl?.Trim() ?? "";
+        var model = settings.AiTranslateModel?.Trim() ?? "";
+        if (string.IsNullOrEmpty(baseUrl) || string.IsNullOrEmpty(model))
+            throw new InvalidOperationException("请先填写 Base URL 和模型名。");
+
+        var trimmedBase = baseUrl.TrimEnd('/');
+        var endpoint = trimmedBase.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)
+            ? trimmedBase
+            : $"{trimmedBase}/chat/completions";
+
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            throw new InvalidOperationException($"无效的 Base URL: {baseUrl}");
+
+        var langName = targetLang.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
+            ? "Simplified Chinese"
+            : (targetLang.StartsWith("en", StringComparison.OrdinalIgnoreCase) ? "English" : targetLang);
+
+        var payload = new JsonObject
+        {
+            ["model"] = model,
+            ["temperature"] = 0.1,
+            ["messages"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["role"] = "system",
+                    ["content"] = $"You are a game mod description translator. Translate the text into {langName}. Preserve line breaks, bullet points, numbers, and code/mod identifiers. Output ONLY the translated text with no explanation or thinking."
+                },
+                new JsonObject
+                {
+                    ["role"] = "user",
+                    ["content"] = text
+                }
+            }
+        };
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, uri)
+        {
+            Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
+        };
+        if (!string.IsNullOrWhiteSpace(settings.AiTranslateApiKey))
+            req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {settings.AiTranslateApiKey.Trim()}");
+
+        using var resp = await SharedHttp.Default.SendAsync(req, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+            throw new HttpRequestException($"HTTP {(int)resp.StatusCode}: {(body.Length > 200 ? body[..200] : body)}");
+
+        var root = JsonNode.Parse(body);
+        var content = root?["choices"]?[0]?["message"]?["content"]?.ToString();
+        if (string.IsNullOrWhiteSpace(content))
+            throw new InvalidOperationException("AI 返回内容为空。");
+
+        content = Regex.Replace(content, @"<think>.*?</think>", "", RegexOptions.IgnoreCase | RegexOptions.Singleline).Trim();
+        if (string.IsNullOrWhiteSpace(content))
+            throw new InvalidOperationException("AI 返回的译文为空。");
+        return content;
+    }
+
     public static async Task<string> TranslateAsync(string text, string targetLang = "zh-CN", CancellationToken ct = default)
     {
+        var settings = UiSettings.Load();
+        if (!string.IsNullOrWhiteSpace(settings.AiTranslateBaseUrl) && !string.IsNullOrWhiteSpace(settings.AiTranslateModel))
+        {
+            try
+            {
+                var aiClean = text.Length > 4000 ? text[..4000] + "\n..." : text;
+                return await TranslateWithAiAsync(aiClean, targetLang, settings, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { }
+        }
+
         var clean = text.Length > 2400 ? text[..2400] + "\n..." : text;
 
         // 1. 尝试 Google GTX（速度快、长文本一次完成）

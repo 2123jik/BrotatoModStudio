@@ -39,6 +39,10 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
     private string _defaultCompatVersion = "";
     private string _steamCmdPath = "";
     private string _steamCmdStatus = "";
+    private string _aiTranslateBaseUrl = "";
+    private string _aiTranslateApiKey = "";
+    private string _aiTranslateModel = "";
+    private bool _isTestingTranslate;
 
     private string _librarySearchText = "";
     private string _activeTagFilter = "";
@@ -115,6 +119,7 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         CleanLegacyTrashCommand = new RelayCommand(() => HandleLegacyTrash(false));
 
         SaveSettingsCommand = new RelayCommand(SaveSettings);
+        TestAiTranslateCommand = new AsyncRelayCommand(TestAiTranslateAsync, () => !string.IsNullOrWhiteSpace(AiTranslateBaseUrl) && !string.IsNullOrWhiteSpace(AiTranslateModel) && !_isTestingTranslate);
         ClearConsoleCommand = new RelayCommand(() => ConsoleLogs.Clear());
         CopyTextCommand = new RelayCommand(CopyText);
         CopyAllLogsCommand = new RelayCommand(() => CopyText(string.Join(Environment.NewLine, ConsoleLogs)), () => ConsoleLogs.Count > 0);
@@ -177,6 +182,7 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
     public ICommand MigrateLegacyTrashCommand { get; }
     public ICommand CleanLegacyTrashCommand { get; }
     public ICommand SaveSettingsCommand { get; }
+    public ICommand TestAiTranslateCommand { get; }
     public ICommand ClearConsoleCommand { get; }
     public ICommand CopyTextCommand { get; }
     public ICommand CopyAllLogsCommand { get; }
@@ -395,6 +401,9 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
     public string DefaultCompatVersion { get => _defaultCompatVersion; set { if (SetProperty(ref _defaultCompatVersion, value)) AutoSaveSettings(); } }
     public string SteamCmdPath { get => _steamCmdPath; set { if (SetProperty(ref _steamCmdPath, value)) AutoSaveSettings(); } }
     public string SteamCmdStatus { get => _steamCmdStatus; private set => SetProperty(ref _steamCmdStatus, value); }
+    public string AiTranslateBaseUrl { get => _aiTranslateBaseUrl; set { if (SetProperty(ref _aiTranslateBaseUrl, value)) { AutoSaveSettings(); CommandManager.InvalidateRequerySuggested(); } } }
+    public string AiTranslateApiKey { get => _aiTranslateApiKey; set { if (SetProperty(ref _aiTranslateApiKey, value)) AutoSaveSettings(); } }
+    public string AiTranslateModel { get => _aiTranslateModel; set { if (SetProperty(ref _aiTranslateModel, value)) { AutoSaveSettings(); CommandManager.InvalidateRequerySuggested(); } } }
 
     public string LibrarySearchText { get => _librarySearchText; set { if (SetProperty(ref _librarySearchText, value)) ApplyModFilter(); } }
     public string ActiveTagFilter { get => _activeTagFilter; set { if (SetProperty(ref _activeTagFilter, value)) { OnPropertyChanged(nameof(HasActiveTagFilter)); ApplyModFilter(); } } }
@@ -454,6 +463,9 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         DefaultCompatVersion = s.DefaultCompatGameVersion;
         CompatGameVer = s.DefaultCompatGameVersion;
         SteamCmdPath = cfg.SteamCmdPath ?? "";
+        AiTranslateBaseUrl = s.AiTranslateBaseUrl;
+        AiTranslateApiKey = s.AiTranslateApiKey;
+        AiTranslateModel = s.AiTranslateModel;
 
         RefreshSteamCmdStatus();
         RebuildRecentGamesList(cfg, s);
@@ -1663,6 +1675,9 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         s.EnablePackageSafetyScan = EnableSafetyScan;
         s.HideSteamWebHeader = HideSteamWebHeader;
         s.DefaultCompatGameVersion = DefaultCompatVersion.Trim();
+        s.AiTranslateBaseUrl = AiTranslateBaseUrl.Trim();
+        s.AiTranslateApiKey = AiTranslateApiKey.Trim();
+        s.AiTranslateModel = AiTranslateModel.Trim();
         s.BlockedExtensions = BlockedExtensionsText.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
             .Select(x => x.StartsWith('.') ? x.Trim() : "." + x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         UiSettings.Save(s);
@@ -1675,6 +1690,35 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
     }
 
     private void RefreshSteamCmdStatus() => SteamCmdStatus = WorkshopApiExtensions.GetSteamCmdExePath() ?? "Auto-download on first use";
+
+    private async Task TestAiTranslateAsync()
+    {
+        _isTestingTranslate = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            var probeSettings = new UiSettings
+            {
+                Language = SelectedLanguage,
+                AiTranslateBaseUrl = AiTranslateBaseUrl.Trim(),
+                AiTranslateApiKey = AiTranslateApiKey.Trim(),
+                AiTranslateModel = AiTranslateModel.Trim()
+            };
+            var sample = probeSettings.IsEnglish ? "新增 12 把武器和 3 个 Boss。" : "Adds 12 new weapons and 3 bosses.";
+            var target = probeSettings.IsEnglish ? "en" : "zh-CN";
+            var res = await TextTranslatorService.TranslateWithAiAsync(sample, target, probeSettings);
+            PushToast(ToastKind.Success, Loc.Instance.BtnTestAiTranslate, res);
+        }
+        catch (Exception ex)
+        {
+            PushToast(ToastKind.Error, Loc.Instance.BtnTestAiTranslate, ex.Message);
+        }
+        finally
+        {
+            _isTestingTranslate = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
 
     private void LaunchGame()
     {
