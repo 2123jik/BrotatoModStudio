@@ -1,0 +1,54 @@
+﻿name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish WorkshopStudio (GUI)
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          dotnet publish src/BrotatoModManager.UI/BrotatoModManager.UI.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:Version=$ver -p:DebugType=none -p:DebugSymbols=false `
+            -o out/WorkshopStudio
+
+      - name: Publish bmod (CLI)
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          dotnet publish src/BrotatoModCli/BrotatoModCli.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:Version=$ver -p:DebugType=none -p:DebugSymbols=false `
+            -o out/bmod
+
+      - name: Pack ZIPs and SHA256
+        run: |
+          $tag = "${{ github.ref_name }}"
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Compress-Archive -Path out/WorkshopStudio/* -DestinationPath "release/WorkshopStudio-$tag-win-x64.zip"
+          Compress-Archive -Path out/bmod/* -DestinationPath "release/bmod-$tag-win-x64.zip"
+          Get-FileHash release/*.zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } |
+            Out-File -FilePath release/SHA256SUMS.txt -Encoding ascii
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/*.zip
+            release/SHA256SUMS.txt
