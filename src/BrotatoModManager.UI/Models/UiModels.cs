@@ -154,10 +154,21 @@ public sealed class InstalledModRow : ObservableObject
         ? Loc.Instance.BtnOriginal
         : Loc.Instance.BtnTranslate;
 
+    public bool HasTranslatedDescription => !string.IsNullOrWhiteSpace(_translatedDescription);
+
     public string TranslatedDescription
     {
         get => _translatedDescription;
-        set { if (SetProperty(ref _translatedDescription, value)) { OnPropertyChanged(nameof(DisplayDescription)); OnPropertyChanged(nameof(ShortSummary)); } }
+        set
+        {
+            if (SetProperty(ref _translatedDescription, value))
+            {
+                OnPropertyChanged(nameof(HasTranslatedDescription));
+                OnPropertyChanged(nameof(DisplayDescription));
+                OnPropertyChanged(nameof(ShortSummary));
+                OnPropertyChanged(nameof(TranslateButtonText));
+            }
+        }
     }
 
     public long Subscriptions
@@ -195,7 +206,7 @@ public sealed class InstalledModRow : ObservableObject
                 ? _translatedDescription
                 : OriginalDescription;
             if (string.IsNullOrWhiteSpace(raw)) return Loc.Instance.T("暂无简介", "No description");
-            var oneLine = Regex.Replace(raw, @"[\r\n\t]+", " ");
+            var oneLine = Regex.Replace(TextTranslatorService.CleanSteamBbCode(raw), @"[\r\n\t]+", " ");
             oneLine = Regex.Replace(oneLine, @"\s{2,}", " ").Trim();
             return oneLine.Length > 150 ? oneLine[..150] + "..." : oneLine;
         }
@@ -219,6 +230,7 @@ public sealed class InstalledModRow : ObservableObject
 
 
 
+        RestoreCachedTranslation();
         OnPropertyChanged(nameof(Title));
 
         OnPropertyChanged(nameof(Author));
@@ -246,7 +258,22 @@ public sealed class InstalledModRow : ObservableObject
     }
 
 
+    public void RestoreCachedTranslation()
+    {
+        var orig = OriginalDescription;
+        var cached = string.IsNullOrWhiteSpace(orig)
+            ? null
+            : TranslationCacheService.TryGet(orig, UiSettings.Load().TranslateTargetCode);
 
+        _translatedDescription = cached ?? "";
+        _showTranslated = !string.IsNullOrWhiteSpace(cached);
+        OnPropertyChanged(nameof(TranslatedDescription));
+        OnPropertyChanged(nameof(HasTranslatedDescription));
+        OnPropertyChanged(nameof(ShowTranslated));
+        OnPropertyChanged(nameof(DisplayDescription));
+        OnPropertyChanged(nameof(ShortSummary));
+        OnPropertyChanged(nameof(TranslateButtonText));
+    }
     public void ApplyWorkshopMeta(RichWorkshopMetadata meta)
 
     {

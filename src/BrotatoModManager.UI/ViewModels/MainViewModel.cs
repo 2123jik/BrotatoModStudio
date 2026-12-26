@@ -103,6 +103,7 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
         ExportModListCommand = new RelayCommand(ExportModList, () => Mods.Count > 0);
         OpenModFolderCommand = new RelayCommand(p => OpenFolder(p?.ToString()));
         TranslateSelectedModCommand = new AsyncRelayCommand(TranslateSelectedModAsync, () => SelectedMod is not null && SelectedMod.HasRealDescription);
+        RetranslateSelectedModCommand = new AsyncRelayCommand(RetranslateSelectedModAsync, () => SelectedMod is not null && SelectedMod.HasRealDescription);
         ShowFullDescriptionCommand = new RelayCommand(ShowFullDescription, () => SelectedMod is not null);
 
         FilterByTagCommand = new RelayCommand(p =>
@@ -173,6 +174,7 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
     public ICommand ExportModListCommand { get; }
     public ICommand OpenModFolderCommand { get; }
     public ICommand TranslateSelectedModCommand { get; }
+    public ICommand RetranslateSelectedModCommand { get; }
     public ICommand ShowFullDescriptionCommand { get; }
     public ICommand FilterByTagCommand { get; }
     public ICommand ClearTagFilterCommand { get; }
@@ -633,6 +635,7 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
             var row = new InstalledModRow { Info = m };
             if (row.IsEnabled) row.EvaluateDependencies(installedManifestIds);
             if (snap.Meta.TryGetValue(row.ModId, out var cm)) row.ApplyWorkshopMeta(cm);
+            else row.RestoreCachedTranslation();
             if (snap.Thumbs.TryGetValue(row.ModId, out var thumb)) row.Thumbnail = thumb;
             Mods.Add(row);
         }
@@ -1497,42 +1500,31 @@ public sealed class MainViewModel : ObservableObject, IModWorkspaceHost
 
 
 
-        private async Task TranslateSelectedModAsync()
+    private Task TranslateSelectedModAsync() => RunTranslateSelectedModAsync(forceRefresh: false);
+    private Task RetranslateSelectedModAsync() => RunTranslateSelectedModAsync(forceRefresh: true);
 
+    private async Task RunTranslateSelectedModAsync(bool forceRefresh)
     {
-
         var mod = SelectedMod;
-
         if (mod is null) return;
-
-        if (!string.IsNullOrWhiteSpace(mod.TranslatedDescription)) { mod.ShowTranslated = !mod.ShowTranslated; return; }
-
+        if (!forceRefresh && !string.IsNullOrWhiteSpace(mod.TranslatedDescription))
+        {
+            mod.ShowTranslated = !mod.ShowTranslated;
+            return;
+        }
         var (taskId, ct) = BeginBusyTask(Loc.Instance.T($"正在翻译：{mod.Title}", $"Translating: {mod.Title}"), cancellable: true, indeterminate: true);
-
         try
-
         {
-
-            mod.TranslatedDescription = await TextTranslatorService.TranslateAsync(mod.OriginalDescription, UiSettings.Load().TranslateTargetCode, ct);
-
+            mod.TranslatedDescription = await TextTranslatorService.TranslateAsync(mod.OriginalDescription, UiSettings.Load().TranslateTargetCode, ct, forceRefresh);
             mod.ShowTranslated = true;
-
         }
-
         catch (OperationCanceledException)
-
         {
-
             Log($"[已取消] 翻译已中止: {mod.Title}");
-
         }
-
         catch (Exception ex) { PushToast(ToastKind.Warning, "Translate", ex.Message); }
-
         finally { EndBusyTask(taskId); }
-
     }
-
 
 
     private void ShowFullDescription()

@@ -153,6 +153,7 @@
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock x:Name="TxtDescStatus" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                             <Button x:Name="BtnTranslate" Style="{StaticResource SmallButton}" Margin="0,0,6,0" Click="Translate_Click"/>
+                            <Button x:Name="BtnRetranslate" Style="{StaticResource SmallButton}" Margin="0,0,6,0" Click="Retranslate_Click" Visibility="Collapsed"/>
                             <Button x:Name="BtnCopyBody" Style="{StaticResource SmallButton}" Click="CopyBody_Click"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">

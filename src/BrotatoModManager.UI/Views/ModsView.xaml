@@ -150,6 +150,8 @@
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                             <Button Style="{StaticResource LinkCopyButton}" Content="{Binding SelectedMod.TranslateButtonText}" Command="{Binding TranslateSelectedModCommand}"
                                     Foreground="{StaticResource AccentBrush}" FontSize="11" Margin="8,0,0,0" Visibility="{Binding SelectedMod.HasRealDescription, Converter={StaticResource BoolToVis}}"/>
+                            <Button Style="{StaticResource LinkCopyButton}" Content="{Binding BtnRetranslate, Source={x:Static infra:Loc.Instance}}" Command="{Binding RetranslateSelectedModCommand}"
+                                    Foreground="{StaticResource TextMutedBrush}" FontSize="11" Margin="8,0,0,0" Visibility="{Binding SelectedMod.HasTranslatedDescription, Converter={StaticResource BoolToVis}}"/>
                             <Button Style="{StaticResource LinkCopyButton}" Content="{Binding BtnFullDesc, Source={x:Static infra:Loc.Instance}}" Command="{Binding ShowFullDescriptionCommand}"
                                     Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="8,0,0,0" Visibility="{Binding SelectedMod.HasRealDescription, Converter={StaticResource BoolToVis}}"/>
                         </StackPanel>

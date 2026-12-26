@@ -181,6 +181,10 @@ public partial class ModsView : UserControl
                 menu.Items.Add(MakeItem(
                     first.TranslateButtonText,
                     vm.TranslateSelectedModCommand));
+                if (first.HasTranslatedDescription)
+                    menu.Items.Add(MakeItem(
+                        Loc.Instance.BtnRetranslate,
+                        vm.RetranslateSelectedModCommand));
             }
 
             menu.Items.Add(new Separator());

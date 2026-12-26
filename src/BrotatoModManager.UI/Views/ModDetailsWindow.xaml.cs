@@ -123,6 +123,7 @@ public partial class ModDetailsWindow : Window
         }
 
         LblDescTitle.Text = _en ? "Description" : "详细介绍";
+        BtnRetranslate.Content = Loc.Instance.BtnRetranslate;
         BtnCopyBody.Content = _en ? "Copy Text" : "复制正文";
         RefreshDescriptionView();
 
@@ -150,6 +151,9 @@ public partial class ModDetailsWindow : Window
         BtnTranslate.Content = _model.ShowTranslated && !string.IsNullOrWhiteSpace(_model.TranslatedDescription)
             ? (_en ? "Show Original" : "显示原文")
             : (_en ? "Translate" : "翻译");
+        bool hasTrans = !string.IsNullOrWhiteSpace(_model.TranslatedDescription);
+        BtnRetranslate.Visibility = hasDesc && hasTrans ? Visibility.Visible : Visibility.Collapsed;
+        BtnRetranslate.IsEnabled = hasDesc && hasTrans && !_isTranslating;
         BtnCopyBody.IsEnabled = hasDesc;
 
         if (_model.ShowTranslated && !string.IsNullOrWhiteSpace(_model.TranslatedDescription))
@@ -163,11 +167,14 @@ public partial class ModDetailsWindow : Window
         }
     }
 
-    private async void Translate_Click(object sender, RoutedEventArgs e)
+    private async void Translate_Click(object sender, RoutedEventArgs e) => await RunTranslateAsync(forceRefresh: false);
+    private async void Retranslate_Click(object sender, RoutedEventArgs e) => await RunTranslateAsync(forceRefresh: true);
+
+    private async Task RunTranslateAsync(bool forceRefresh)
     {
         if (_isTranslating || !_model.HasDescription) return;
 
-        if (!string.IsNullOrWhiteSpace(_model.TranslatedDescription))
+        if (!forceRefresh && !string.IsNullOrWhiteSpace(_model.TranslatedDescription))
         {
             _model.ShowTranslated = !_model.ShowTranslated;
             _model.SyncTranslationToBacking();
@@ -178,13 +185,15 @@ public partial class ModDetailsWindow : Window
 
         _isTranslating = true;
         BtnTranslate.IsEnabled = false;
+        BtnRetranslate.IsEnabled = false;
         TxtDescStatus.Foreground = (Brush)FindResource("AccentBrush");
         TxtDescStatus.Text = _en ? "Translating..." : "正在翻译...";
         try
         {
             _model.TranslatedDescription = await TextTranslatorService.TranslateAsync(
                 _model.OriginalDescription,
-                UiSettings.Load().TranslateTargetCode);
+                UiSettings.Load().TranslateTargetCode,
+                forceRefresh: forceRefresh);
             _model.ShowTranslated = true;
             _model.SyncTranslationToBacking();
             TxtDescStatus.Text = "";

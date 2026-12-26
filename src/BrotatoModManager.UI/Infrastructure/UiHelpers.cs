@@ -344,6 +344,82 @@ public static class RecentCollectionsCacheService
     }
 }
 
+public static class TranslationCacheService
+{
+    private static readonly object Sync = new();
+    private static Dictionary<string, string>? _cache;
+
+    private static string CacheFile => Path.Combine(AppConstants.LocalCacheDir, "translations.json");
+
+    private static string MakeKey(string sourceText, string targetLang)
+    {
+        var norm = sourceText.Trim();
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes($"{targetLang}|{norm}")))[..24].ToLowerInvariant();
+        return $"{targetLang}|{hash}";
+    }
+
+    public static string? TryGet(string? sourceText, string targetLang)
+    {
+        if (string.IsNullOrWhiteSpace(sourceText)) return null;
+        var key = MakeKey(sourceText, targetLang);
+        lock (Sync)
+        {
+            return LoadAll().TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val) ? val : null;
+        }
+    }
+
+    public static void Set(string sourceText, string targetLang, string translatedText)
+    {
+        if (string.IsNullOrWhiteSpace(sourceText) || string.IsNullOrWhiteSpace(translatedText)) return;
+        var key = MakeKey(sourceText, targetLang);
+        lock (Sync)
+        {
+            var dict = LoadAll();
+            dict[key] = translatedText;
+            SaveAll(dict);
+        }
+    }
+
+    private static Dictionary<string, string> LoadAll()
+    {
+        if (_cache is not null) return _cache;
+        if (!File.Exists(CacheFile))
+        {
+            _cache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            return _cache;
+        }
+        try
+        {
+            var loaded = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(CacheFile, Encoding.UTF8));
+            _cache = loaded is not null
+                ? new Dictionary<string, string>(loaded, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            _cache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+        return _cache;
+    }
+
+    private static void SaveAll(Dictionary<string, string> dict)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(CacheFile)!);
+            var tmp = CacheFile + ".tmp";
+            var json = JsonSerializer.Serialize(dict, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            });
+            File.WriteAllText(tmp, json, new UTF8Encoding(false));
+            File.Move(tmp, CacheFile, overwrite: true);
+        }
+        catch { }
+    }
+}
+
 public static partial class TextTranslatorService
 {
     private static HttpClient Http => SharedHttp.Quick;
@@ -425,15 +501,23 @@ public static partial class TextTranslatorService
         return content;
     }
 
-    public static async Task<string> TranslateAsync(string text, string targetLang = "zh-CN", CancellationToken ct = default)
+    public static async Task<string> TranslateAsync(string text, string targetLang = "zh-CN", CancellationToken ct = default, bool forceRefresh = false)
     {
+        if (!forceRefresh && TranslationCacheService.TryGet(text, targetLang) is { } cached)
+            return cached;
+
         var settings = UiSettings.Load();
         if (!string.IsNullOrWhiteSpace(settings.AiTranslateBaseUrl) && !string.IsNullOrWhiteSpace(settings.AiTranslateModel))
         {
             try
             {
                 var aiClean = text.Length > 4000 ? text[..4000] + "\n..." : text;
-                return await TranslateWithAiAsync(aiClean, targetLang, settings, ct);
+                var aiRes = await TranslateWithAiAsync(aiClean, targetLang, settings, ct);
+                if (!string.IsNullOrWhiteSpace(aiRes))
+                {
+                    TranslationCacheService.Set(text, targetLang, aiRes);
+                    return aiRes;
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
@@ -455,7 +539,11 @@ public static partial class TextTranslatorService
                     foreach (var part in sentences)
                         sb.Append(part?[0]?.ToString());
                     var res = sb.ToString().Trim();
-                    if (!string.IsNullOrEmpty(res)) return res;
+                    if (!string.IsNullOrEmpty(res))
+                    {
+                        TranslationCacheService.Set(text, targetLang, res);
+                        return res;
+                    }
                 }
             }
         }
@@ -477,6 +565,7 @@ public static partial class TextTranslatorService
 
         var final = output.ToString().Trim();
         if (string.IsNullOrEmpty(final)) throw new Exception("翻译接口暂不可用，请检查网络。");
+        TranslationCacheService.Set(text, targetLang, final);
         return final;
     }
 

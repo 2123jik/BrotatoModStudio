@@ -144,4 +144,5 @@ public sealed class Loc : ObservableObject
     public string PlaceholderAiUrl => T("例如 https://ai-gateway.kilo.ai/api/v1（留空用免费机翻）", "e.g. https://ai-gateway.kilo.ai/api/v1 (empty = free MT)");
     public string PlaceholderAiKey => T("仅存本地（本地 Ollama 可留空）", "Stored locally (optional for local Ollama)");
     public string PlaceholderAiModel => T("例如 google/gemma-4-26b-a4b-it:free", "e.g. google/gemma-4-26b-a4b-it:free");
+    public string BtnRetranslate => T("重译", "Retranslate");
 }
