@@ -1,0 +1,47 @@
+<Window x:Class="BrotatoModManager.UI.Views.CrashReportWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Workshop Studio Error"
+        Width="600" Height="410" MinWidth="460" MinHeight="300"
+        WindowStartupLocation="CenterScreen"
+        Foreground="{StaticResource TextPrimaryBrush}" Background="{StaticResource BgDeepBrush}">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock x:Name="TxtHeading" Text="程序运行遇到异常" FontSize="15" FontWeight="Bold" Foreground="{StaticResource DangerTextBrush}"/>
+            <TextBlock x:Name="TxtSummary" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+
+        <Border Grid.Row="1" Background="{StaticResource BgInputBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="5" Margin="0,0,0,12">
+            <TextBox x:Name="TxtDetails" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11.5"
+                     Foreground="{StaticResource TextSecondaryBrush}" Background="Transparent" BorderThickness="0"
+                     Padding="10,8" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top">
+                <TextBox.Style>
+                    <Style TargetType="TextBox">
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="TextBox">
+                                    <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Padding="{TemplateBinding Padding}"
+                                                  VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}"/>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </TextBox.Style>
+            </TextBox>
+        </Border>
+
+        <DockPanel Grid.Row="2">
+            <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" MinWidth="78" Content="退出" Click="Close_Click"/>
+            <StackPanel Orientation="Horizontal">
+                <Button x:Name="BtnCopy" Content="复制报错详情" Margin="0,0,8,0" Click="Copy_Click"/>
+                <Button x:Name="BtnOpenLog" Content="打开 crash.log" Click="OpenLog_Click"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>
