@@ -26,7 +26,12 @@ public partial class App : Application
     {
         try
         {
-            var logPath = Path.Combine(AppContext.BaseDirectory, "crash.log");
+            // 安装到 Program Files 等只读目录时，优先写入用户可写目录
+            var logDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WorkshopStudio");
+            Directory.CreateDirectory(logDir);
+            var logPath = Path.Combine(logDir, "crash.log");
             File.WriteAllText(logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}]\n{ex}\n");
             Console.Error.WriteLine(ex.ToString());
             if (Current?.Dispatcher.CheckAccess() == true)
